@@ -717,6 +717,8 @@ export function renderLibrary(root, libraryId) {
   const MORE_ICON = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5.5" r="1.9"/><circle cx="12" cy="12" r="1.9"/><circle cx="12" cy="18.5" r="1.9"/></svg>';
   // Tijeras: cortar el video en tramos (secuencias).
   const SEQ_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M8.6 7.6 20 18M8.6 16.4 20 6"/></svg>';
+  // Eslabones: copiar el enlace original (YouTube, Instagram, TikTok, Drive…).
+  const LINK_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13.5a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 0 0-6.4-6.4l-1.2 1.2"/><path d="M14 10.5a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1.2-1.2"/></svg>';
   const UNPIN_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>';
   // Rutina fijada arriba aquí (cada carpeta o clase lo suyo).
   const rtTop = (r) => Boolean(r.topIn?.includes(place()));
@@ -751,6 +753,7 @@ export function renderLibrary(root, libraryId) {
     // Los videos (no fotos ni audio) se abren en el creador de secuencias: tramos y ejercicios.
     const seq = !isAudio(v) && v.source.mediaType !== 'image';
     return (seq ? item(`data-seq-video="${v.id}"`, SEQ_ICON, 'Crear secuencias') : '')
+      + (/^https?:\/\//i.test(v.source.url || '') ? item(`data-copy-link="${v.id}"`, LINK_ICON, 'Copiar enlace original') : '')
       + item(`data-pin-video="${v.id}"`, PIN, v.pinnedTop ? 'Quitar el pin' : 'Fijar arriba')
       + (coverable(v) ? item(`data-cover="${v.id}"`, COVER_ICON, isCover(v) ? 'Quitar de carátula de la clase' : 'Poner de carátula de la clase') : '')
       + (lockedIn(v, v.libraryId) ? '' : item(`data-del-video="${v.id}"`, TRASH_ICON, 'Borrar', true));
@@ -2027,6 +2030,21 @@ export function renderLibrary(root, libraryId) {
     if (igLink) {
       e.preventDefault();
       return linkIgCollection(libraryById(igLink.dataset.igLink));
+    }
+    // Copiar el enlace de donde salió el video (YouTube, Instagram, TikTok, Drive…).
+    const copyLink = t.closest('[data-copy-link]');
+    if (copyLink) {
+      e.preventDefault();
+      closeCardMenu();
+      const url = videoById(copyLink.dataset.copyLink)?.source.url;
+      if (!url) return;
+      try {
+        await navigator.clipboard.writeText(url);
+        toast('Enlace copiado');
+      } catch {
+        toast('No se pudo copiar el enlace', 'error');
+      }
+      return;
     }
     const seqVideo = t.closest('[data-seq-video]');
     if (seqVideo) {

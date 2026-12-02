@@ -890,7 +890,12 @@ async function removeUpload(fileName, except = null) {
 
 // Viñetas de dibujos borrados: se guardan aquí para poder deshacer, y desaparecen al cerrar la app.
 const TEMP_DIR = path.join(LOCAL_DIR, 'temporal');
-const clearTemp = () => fs.rmSync(TEMP_DIR, { recursive: true, force: true });
+// En Windows, un archivo que aún se está usando (una descarga a medias, ffmpeg) impide borrar la
+// carpeta (ENOTEMPTY/EBUSY). No es grave: se reintenta un poco y, si no, se borra la próxima vez.
+// Nunca debe tumbar la app (antes salía «A JavaScript error occurred in the main process» al cerrar).
+const clearTemp = () => {
+  try { fs.rmSync(TEMP_DIR, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); } catch {}
+};
 clearTemp();
 process.on('exit', clearTemp);
 

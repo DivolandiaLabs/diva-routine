@@ -114,7 +114,8 @@ export function renderVideo(root, id) {
           <div class="extract">
             ${isVideo ? `<button class="btn primary" data-act="make-frames" data-only="manual" id="mkFrames" disabled>Crear viñetas</button>
               <button class="btn primary" data-act="process-seg" data-only="auto">Procesar este tramo</button>
-              <button class="btn" data-act="mark-seg" data-only="auto">Marcar para más tarde</button>` : ''}
+              <button class="btn" data-act="mark-seg" data-only="auto">Marcar para más tarde</button>
+              <button class="btn" data-act="frame-now" title="Una viñeta con lo que se ve ahora en el video">Viñeta del fotograma actual</button>` : ''}
             <button class="btn ${isVideo ? 'ghost' : 'primary'}" data-act="auto">${isVideo ? 'Sacar dibujos de todo el video' : 'Sacar dibujo'}</button>
             ${modelPicker()}
             ${isVideo ? `<label class="inline" data-only="auto">Fases por ejercicio <select id="kcount">${[2, 3, 4, 5, 6].map((n) => `<option ${n === 4 ? 'selected' : ''}>${n}</option>`).join('')}</select></label>` : ''}
@@ -739,17 +740,21 @@ export function renderVideo(root, id) {
     drawExercises();
   }
 
-  async function runFrames() {
+  /** times: los instantes elegidos (por defecto, los marcados en la vista previa). */
+  async function runFrames(times = null) {
+    if (busyManual) return;
+    const own = !times;
+    times ||= [...picked].sort((a, b) => a - b);
     let made = null;
     busyManual = { p: 0 };
     drawProgress();
     try {
-      const { ex, skipped } = await framesExtract(v.id, [...picked].sort((a, b) => a - b), {
+      const { ex, skipped } = await framesExtract(v.id, times, {
         aiPrompt: aiPrompt(),
         onProgress: (p) => ((busyManual = { p }), drawProgress()),
       });
       activeId = made = ex.id;
-      picked.clear();
+      if (own) picked.clear();
       $('#spPrompt').value = '';
       toast(skipped ? `Ejercicio añadido. ${skipped === 1 ? 'En 1 fotograma' : `En ${skipped} fotogramas`} no se detectó a la persona.` : 'Ejercicio añadido');
     } catch (e) {
@@ -804,6 +809,10 @@ export function renderVideo(root, id) {
     else if (act === 'play-sel') playSel();
     else if (act === 'mark-seg') markSegment();
     else if (act === 'make-frames') runFrames();
+    else if (act === 'frame-now') {
+      video.pause(); // que la viñeta sea justo lo que se ve
+      runFrames([Math.round(video.currentTime * 10) / 10]);
+    }
     else if (act === 'process-seg') runManual();
     else if (act === 'mode') {
       mode = el.dataset.mode;
