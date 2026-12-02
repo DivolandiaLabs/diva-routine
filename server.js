@@ -1613,12 +1613,34 @@ async function handleApi(req, res, parts) {
       if (c.source?.file && !c.source.drive) c.source.file = await copyFile(c.source.file);
       if (c.poster) c.poster = await copyFile(c.poster);
       videos.push(c);
+      return c.id;
     };
+    const routines = new Set(); // rutinas añadidas a las clases copiadas (se añaden también a la copia)
     const copyFolder = async (l, parentId) => {
       const c = { id: newId(), name: l.name, parentId, createdAt: now() };
       libraries.push(c);
-      for (const v of db.videos.filter((x) => x.libraryId === l.id)) await copyVideo(v, c.id);
+      const ids = new Map(); // id del video original → id de su copia
+      for (const v of db.videos.filter((x) => x.libraryId === l.id)) ids.set(v.id, await copyVideo(v, c.id));
       for (const sub of db.libraries.filter((x) => x.parentId === l.id)) await copyFolder(sub, c.id);
+      if (l.kind !== 'class') return;
+      // Una clase se copia como clase: sus rutinas (en el mismo sitio), los tramos y tiempos de
+      // cada cosa, lo excluido y la carátula, apuntando a las copias de sus videos.
+      c.kind = 'class';
+      const inClass = db.routines.filter((r) => (r.pinnedIn || []).includes(l.id));
+      for (const r of inClass) {
+        r.pinnedIn = [...new Set([...r.pinnedIn, c.id])];
+        if (r.orderIn?.[l.id] != null) r.orderIn[c.id] = r.orderIn[l.id];
+        if (r.topIn?.includes(l.id)) r.topIn = [...new Set([...r.topIn, c.id])];
+        r.updatedAt = now();
+        routines.add(r);
+      }
+      const items = {};
+      for (const [key, set] of Object.entries(l.classItems || {})) {
+        const to = ids.get(key) || (inClass.some((r) => r.id === key) ? key : null);
+        if (to) items[to] = JSON.parse(JSON.stringify(set));
+      }
+      if (Object.keys(items).length) c.classItems = items;
+      if (l.cover && ids.has(l.cover)) c.cover = ids.get(l.cover);
     };
     for (const vid of body.videos || []) await copyVideo(find('videos', vid, 'Video'), dest.id);
     for (const fid of body.folders || []) {
@@ -1629,7 +1651,7 @@ async function handleApi(req, res, parts) {
     db.libraries.push(...libraries);
     db.videos.push(...videos);
     await saveDb();
-    return send(res, 200, { libraries, videos: videos.map(forClient) });
+    return send(res, 200, { libraries, videos: videos.map(forClient), routines: [...routines] });
   }
   if (resource === 'cloud' && id === 'mega') {
     // Tu cuenta de MEGA: entrar (la contraseña no se guarda), ver tus carpetas, importar, y

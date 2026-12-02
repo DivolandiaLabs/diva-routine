@@ -1725,6 +1725,7 @@ export function renderLibrary(root, libraryId) {
         const r = await client.copyItems(videos, libs, target || rootLibrary().id);
         r.libraries.forEach((l) => upsert('libraries', l));
         r.videos.forEach((v) => upsert('videos', v));
+        (r.routines || []).forEach((x) => upsert('routines', x));
         emit('data');
         queueDownload(r.videos.filter((v) => !v.source.file && canDownload(v)).map((v) => v.id));
         return toast(`${n === 1 ? 'Copiado' : `${n} copiados`} en «${where}»`);
