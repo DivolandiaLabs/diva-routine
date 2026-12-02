@@ -875,8 +875,14 @@ async function receiveUpload(req) {
   return { file: fileName, original, mediaType: VIDEO_EXT.has(ext) ? 'video' : AUDIO_EXT.has(ext) ? 'audio' : 'image' };
 }
 
-async function removeUpload(fileName) {
+/**
+ * Borra un archivo de la carpeta de la app, salvo que otro video lo siga usando: las copias de un
+ * video que ya está en Drive comparten el mismo archivo (y antes, al borrar o cambiar una copia, las
+ * demás se quedaban «Sin archivo»). except: el video que lo está dejando de usar.
+ */
+async function removeUpload(fileName, except = null) {
   if (!fileName) return;
+  if (db.videos.some((x) => x !== except && (x.source?.file === fileName || x.poster === fileName))) return;
   if (libraryHistory.active()) return holdUpload(fileName);
   const p = safeJoin(UPLOAD_DIR, fileName);
   if (p) await fsp.unlink(p).catch(() => {});
@@ -997,6 +1003,17 @@ async function ytdlp() {
   return tool;
 }
 
+/** ffmpeg (para juntar imagen y sonido de YouTube en la mejor calidad), si el ordenador lo tiene. */
+let ffmpegOk;
+const hasFfmpeg = async () => (ffmpegOk ??= (await run('ffmpeg', ['-version']).catch(() => ({ code: 1 }))).code === 0);
+/**
+ * Qué formato pedir. Siempre con sonido: YouTube da a menudo la imagen y el sonido por separado
+ * y, sin ffmpeg para juntarlos, antes podía quedarse un MP4 solo de imagen (sin sonido).
+ */
+const formatArgs = async () => ((await hasFfmpeg())
+  ? ['-f', 'bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4][acodec!=none]/bv*+ba/b', '--merge-output-format', 'mp4']
+  : ['-f', 'b[ext=mp4][acodec!=none][vcodec!=none]/b[acodec!=none][vcodec!=none]/b']);
+
 /** Descarga un video. Devuelve { file, title }. */
 async function downloadWithYtDlp(url, more = []) {
   const tool = await ytdlp();
@@ -1004,7 +1021,7 @@ async function downloadWithYtDlp(url, more = []) {
   const args = [
     ...tool[1],
     '--no-playlist',
-    '-f', 'best[ext=mp4]/mp4/best',
+    ...(await formatArgs()),
     '-o', path.join(UPLOAD_DIR, base + '.%(ext)s'),
     '--no-simulate', '--print', 'title',
     ...more,
@@ -1349,8 +1366,8 @@ async function fetchVideo(v0) {
   const v = current();
   if (!v) return removeUpload(got.file);
   if (v.source.file) return removeUpload(got.file); // ya lo bajó otro ordenador
-  await removeUpload(v.source.file);
-  await removeUpload(v.poster); // la portada era del archivo anterior
+  await removeUpload(v.source.file, v);
+  await removeUpload(v.poster, v); // la portada era del archivo anterior
   const before = structuredClone(v);
   delete v.source.fetchError;
   delete v.poster;
@@ -2112,7 +2129,7 @@ async function handleApi(req, res, parts) {
         find('libraries', body.libraryId, 'Carpeta');
         collab.guard((d) => (d.videos.find((x) => x.id === v.id).libraryId = body.libraryId));
       }
-      if ('poster' in body && v.poster && v.poster !== body.poster) await removeUpload(v.poster);
+      if ('poster' in body && v.poster && v.poster !== body.poster) await removeUpload(v.poster, v);
       const before = automaticPoster ? structuredClone(v) : null;
       Object.assign(v, body);
       if (automaticPoster) libraryHistory.acceptAutomatic('videos', before, v, ['poster']);
@@ -2128,8 +2145,8 @@ async function handleApi(req, res, parts) {
     if (action === 'file' && method === 'POST') {
       // Adjunta el archivo a un video que solo tenía link.
       const up = await receiveUpload(req);
-      await removeUpload(v.source.file);
-      await removeUpload(v.poster);
+      await removeUpload(v.source.file, v);
+      await removeUpload(v.poster, v);
       delete v.poster;
       delete v.source.fetchError;
       Object.assign(v.source, { file: up.file, mediaType: up.mediaType });

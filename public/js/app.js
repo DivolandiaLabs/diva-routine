@@ -33,7 +33,7 @@ function route() {
   const root = document.createElement('div');
   root.className = 'view';
   host.replaceChildren(root);
-  let [, view = 'biblioteca', id] = location.hash.split('/');
+  let [, view = 'biblioteca', id, sub] = location.hash.split('/');
   if (view === 'ajustes') {
     // Ya no se navega aquí (los enlaces a Ajustes abren el popup sin tocar el hash); esto es
     // solo por si el hash llega así de todos modos (recarga, enlace viejo…): se abre el popup y,
@@ -53,7 +53,7 @@ function route() {
     rutinas: () => renderRoutines(root),
     todas: () => renderAllRoutines(root),
     rutina: () => renderRoutine(root, id),
-    clase: () => renderClassPlay(root, id),
+    clase: () => renderClassPlay(root, id, sub),
   };
   teardown = (views[view] || (() => renderLibrary(root, id)))() || null;
 }

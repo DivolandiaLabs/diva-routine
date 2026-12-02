@@ -570,6 +570,93 @@ export function spotifyEmbed(url) {
   return m ? `https://open.spotify.com/embed/${m[1].toLowerCase()}/${m[2]}` : null;
 }
 
+/**
+ * Reproductor de YouTube incrustado (para un link sin descargar). Devuelve un objeto que se usa como un
+ * <video>: duration, currentTime, paused, volume, playbackRate, play, pause y sus eventos. Habla con
+ * el reproductor por mensajes (su API oficial «enablejsapi»), sin cargar código de fuera.
+ */
+export function mountYouTube(el, url) {
+  const id = youtubeId(url);
+  if (!id) {
+    el.innerHTML = '<p class="hint">No se reconoce este link de YouTube.</p>';
+    return null;
+  }
+  const YT = 'https://www.youtube.com';
+  el.innerHTML = `<iframe class="yt-frame" src="${YT}/embed/${esc(id)}?enablejsapi=1&playsinline=1&rel=0&origin=${encodeURIComponent(location.origin)}" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin" title="YouTube"></iframe>`;
+  const frame = el.querySelector('iframe');
+  let ready = false;
+  let pos = 0;
+  let dur = 0;
+  let paused = true;
+  let vol = 1;
+  let rate = 1;
+  const queue = [];
+  const post = (func, args = []) => frame.contentWindow?.postMessage(JSON.stringify({ event: 'command', func, args, id: 1, channel: 'widget' }), YT);
+  const send = (func, args) => (ready ? post(func, args) : queue.push([func, args]));
+  // El volumen se manda siempre con «unMute»: así nunca se queda en silencio.
+  const sendVolume = () => (send('setVolume', [Math.round(vol * 100)]), send(vol > 0 ? 'unMute' : 'mute'));
+  const media = new EventTarget();
+  const fire = (type) => media.dispatchEvent(new Event(type));
+  Object.defineProperties(media, {
+    duration: { get: () => dur || NaN },
+    paused: { get: () => paused },
+    currentTime: { get: () => pos, set: (t) => ((pos = Math.max(0, +t || 0)), send('seekTo', [pos, true])) },
+    volume: { get: () => vol, set: (v) => ((vol = Math.max(0, Math.min(1, +v || 0))), sendVolume()) },
+    playbackRate: { get: () => rate, set: (r) => ((rate = +r || 1), send('setPlaybackRate', [rate])) },
+  });
+  media.play = () => (sendVolume(), send('playVideo'), Promise.resolve());
+  media.pause = () => send('pauseVideo');
+  const listen = () => frame.contentWindow?.postMessage(JSON.stringify({ event: 'listening', id: 1, channel: 'widget' }), YT);
+  frame.addEventListener('load', () => {
+    listen();
+    const t = setInterval(() => (ready || !frame.isConnected ? clearInterval(t) : listen()), 300);
+  });
+  const state = (st) => {
+    // 1 suena, 3 cargando (sigue «en marcha»); 2 pausa; 0 terminado; -1/5 sin empezar.
+    const wasPaused = paused;
+    paused = !(st === 1 || st === 3);
+    if (wasPaused !== paused) fire(paused ? 'pause' : 'play');
+    if (st === 0) fire('ended');
+  };
+  const onMessage = (e) => {
+    if (!frame.isConnected) return window.removeEventListener('message', onMessage);
+    if (e.source !== frame.contentWindow || !/^https:\/\/www\.youtube(-nocookie)?\.com$/.test(e.origin)) return;
+    let d;
+    try {
+      d = typeof e.data === 'string' ? JSON.parse(e.data) : e.data;
+    } catch {
+      return;
+    }
+    if (!d?.event) return;
+    if (d.event === 'onReady' || (d.event === 'initialDelivery' && !ready)) {
+      if (!ready) {
+        ready = true;
+        queue.splice(0).forEach(([f, a]) => post(f, a));
+        post('setVolume', [Math.round(vol * 100)]);
+        post(vol > 0 ? 'unMute' : 'mute');
+        if (rate !== 1) post('setPlaybackRate', [rate]);
+      }
+    }
+    if (d.event === 'onError') return fire('error');
+    if (d.event === 'onStateChange') state(d.info);
+    if ((d.event === 'infoDelivery' || d.event === 'initialDelivery') && d.info) {
+      const i = d.info;
+      const hadDur = dur > 0;
+      if (Number.isFinite(i.duration) && i.duration > 0) dur = i.duration;
+      if (!hadDur && dur > 0) fire('loadedmetadata');
+      if (Number.isFinite(i.currentTime)) {
+        pos = i.currentTime;
+        fire('timeupdate');
+      }
+      if (Number.isFinite(i.playerState)) state(i.playerState);
+      // Si YouTube lo dejó en silencio por su cuenta, se le devuelve el sonido.
+      if (i.muted === true && vol > 0 && !paused) post('unMute');
+    }
+  };
+  window.addEventListener('message', onMessage);
+  return media;
+}
+
 /** Dibujo representativo de un ejercicio (el momento clave del medio). */
 export function exerciseFigure(ex, size = 120, opts = {}) {
   const kf = ex?.keyframes || [];

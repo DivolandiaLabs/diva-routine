@@ -1,10 +1,11 @@
 // Reproductor de una clase: todo lo que hay dentro, seguido y en su orden, como una lista.
 // Videos: solo su tramo. Fotos y rutinas: el tiempo elegido en la clase.
-import { esc, toast, upsert, libraryById, exerciseById, itemExercise, exerciseFigure, mountSpotify } from './store.js';
+import { esc, toast, upsert, libraryById, exerciseById, itemExercise, exerciseFigure, mountSpotify, mountYouTube } from './store.js';
 import { api } from './api.js';
 import { classItems, itemType, inPlay, segmentOf, itemSecs, clock, rememberDuration } from './classtime.js';
 
-export function renderClassPlay(root, id) {
+/** startId: el elemento por el que empieza (al pulsarlo en la carpeta de la clase). */
+export function renderClassPlay(root, id, startId = null) {
   const lib = libraryById(id);
   if (!lib) {
     root.innerHTML = '<div class="empty-state"><h2>Esta clase ya no existe</h2></div>';
@@ -268,15 +269,24 @@ export function renderClassPlay(root, id) {
       }, { once: true });
       return;
     }
-    if (type === 'spotify') {
-      // Spotify: su tramo (por defecto la canción entera), como un video; si no arranca solo, con ▶.
-      stage.innerHTML = `<div class="cls-audio"><h3>${esc(nameOf(it))}</h3><div class="spotify-slot"></div><p class="hint">Si no empieza sola, pulsa ▶.</p></div>`;
+    if (type === 'spotify' || type === 'youtube') {
+      // Spotify, o YouTube sin descargar: su tramo (por defecto entero), como un video; si no arranca solo, con ▶.
+      stage.innerHTML = type === 'youtube'
+        ? '<div class="cls-yt yt-slot"></div>'
+        : `<div class="cls-audio"><h3>${esc(nameOf(it))}</h3><div class="spotify-slot"></div><p class="hint">Si no empieza sola, pulsa ▶.</p></div>`;
       segment = await segmentOf(lib, it.x);
-      const media = await mountSpotify(stage.querySelector('.spotify-slot'), it.x.source.url);
+      const media = type === 'youtube' ? mountYouTube(stage.querySelector('.yt-slot'), it.x.source.url) : await mountSpotify(stage.querySelector('.spotify-slot'), it.x.source.url);
       if (gone || items[index] !== it) return;
       if (!media) return; // lista personal o privada: se ve el aviso y se pasa con ⏭
       video = media;
       if ('volume' in media) media.volume = volume;
+      if ('playbackRate' in media) media.playbackRate = rate;
+      // YouTube no deja incrustar algunos videos: se avisa y se pasa al siguiente.
+      media.addEventListener('error', () => {
+        if (video !== media) return;
+        toast(`YouTube no deja reproducir «${nameOf(it)}» dentro de la app: se salta (descárgalo para usarlo en la clase)`, 'error');
+        next();
+      }, { once: true });
       drawVol();
       const set = lib.classItems?.[it.x.id] || {};
       media.addEventListener('loadedmetadata', () => {
@@ -635,7 +645,7 @@ export function renderClassPlay(root, id) {
     $('#clsTotal').textContent = clock(total);
     setMirror(mirror);
     drawBarMode();
-    show(0); // con las duraciones ya sabidas
+    show(Math.max(0, items.findIndex((it) => it.x.id === startId))); // con las duraciones ya sabidas
   });
 
   return () => {

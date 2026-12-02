@@ -930,13 +930,19 @@ export function renderLibrary(root, libraryId) {
 
   // En una clase, una foto o un video se puede poner de carátula de la clase.
   const COVER_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="9" cy="10" r="1.8" fill="currentColor"/><path d="M5 17.5l4.5-4.5 3 3 2.5-2.5 4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>';
+  // En una clase, pulsar un elemento lo reproduce (el reproductor de la clase, empezando por él); los
+  // tramos y ejercicios siguen en el menú ⋮ › «Crear secuencias». Lo que no entra en la clase, como siempre.
+  const openHref = (v) => {
+    const lib = folder && isClass(folder) && v.libraryId === folder.id ? libraryById(folder.id) : null;
+    return lib && inPlay(lib, { kind: 'video', x: v }) ? `#/clase/${lib.id}/${v.id}` : `#/video/${v.id}`;
+  };
   const videoTile = (v, showFolder) => `
     <article class="tile tile-${isAudio(v) ? 'audio' : v.source.mediaType === 'image' ? 'image' : 'video'}${v.pinnedTop ? ' pinned' : ''}" data-kind="video" data-id="${v.id}" draggable="false">
       <label class="sel" title="Seleccionar para una rutina"><input type="checkbox" data-sel-video="${v.id}"><b class="order"></b></label>
       ${cardFlags(`data-pin-video="${v.id}"`, v.pinnedTop, isCover(v) ? v.id : null)}
       ${menuButton()}
-      ${audioFile(v) ? audioPlayer(v) : `<a class="tile-thumb" href="#/video/${v.id}">${videoThumb(v)}</a>`}
-      <${audioFile(v) ? 'div' : 'a'} class="tile-body" ${audioFile(v) ? '' : `href="#/video/${v.id}"`}>
+      ${audioFile(v) ? audioPlayer(v) : `<a class="tile-thumb" href="${openHref(v)}">${videoThumb(v)}</a>`}
+      <${audioFile(v) ? 'div' : 'a'} class="tile-body" ${audioFile(v) ? '' : `href="${openHref(v)}"`}>
         <h3><span class="name-edit" data-name="video:${v.id}" title="Haz clic para cambiar el nombre">${esc(v.title)}</span></h3>
         <div class="meta"><span class="vstatus">${statusHtml(v)}</span>${v.source.platform === 'spotify' ? '' : `<span>${esc(PLATFORM[v.source.platform] || '')}</span>`}${byTag(v)}${showFolder ? `<span>${esc(libraryLabel(libraryById(v.libraryId)))}</span>` : ''}</div>
       </${audioFile(v) ? 'div' : 'a'}>
@@ -1008,7 +1014,7 @@ export function renderLibrary(root, libraryId) {
       tile.insertAdjacentHTML('beforeend', `<button class="cls-chip" data-cls-time="${it.kind}:${it.x.id}" ${ok ? '' : 'disabled'} title="${!ok ? 'Sin descargar: no entra en la clase' : type === 'video' ? 'Elegir el tramo que se reproduce en la clase' : 'Elegir cuánto tiempo se ve en la clase'}">⏱ ${ok ? esc(chipText(lib, it)) : 'Sin archivo'}</button>`);
       // Entero (sin tramo): en vez de «Todo el…», lo que dura (Spotify, cuando ya se sabe).
       const set = lib.classItems?.[it.x.id];
-      const whole = ok && ['video', 'spotify'].includes(type) && !(set && (set.start != null || set.end != null));
+      const whole = ok && ['video', 'spotify', 'youtube'].includes(type) && !(set && (set.start != null || set.end != null));
       if (whole && (type === 'video' || set?.dur || it.x.source?.duration)) itemSecs(lib, it).then((t) => { const c = tile.querySelector('.cls-chip'); if (c && t) c.textContent = `⏱ ${clock(t)}`; });
       // Spotify importado antes de saber su duración: se le pregunta una vez y se apunta.
       else if (whole && type === 'spotify') api.spotifyCheck(it.x.source.url).then((r) => r?.duration && rememberDuration(lib, it.x.id, r.duration)).catch(() => {});
@@ -2075,7 +2081,7 @@ export function renderLibrary(root, libraryId) {
       const [kind, id] = clsTime.dataset.clsTime.split(':');
       const lib = libraryById(folder.id);
       const it = classItems(lib).find((x) => x.kind === kind && x.x.id === id);
-      if (it) (['video', 'spotify'].includes(itemType(it)) ? openSegment(lib, it.x) : openSecs(lib, it));
+      if (it) (['video', 'spotify', 'youtube'].includes(itemType(it)) ? openSegment(lib, it.x) : openSecs(lib, it));
       return;
     }
     if (t.closest('[data-pin-jump]')) return jumpToPinned();
