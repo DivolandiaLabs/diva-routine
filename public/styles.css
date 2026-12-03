@@ -1635,7 +1635,7 @@ dialog.cls-dlg h3 { padding-right: 36px; }
 .tile:hover .cls-skip, .cls-skip:focus-visible, .cls-skip.on { opacity: 1; }
 .cls-skip:hover, .cls-skip.on { background: var(--accent); border-color: var(--accent); color: #fff; }
 @media (hover: none) { .cls-skip { opacity: 1; } }
-.tile.cls-off > :not(.cls-skip):not(.sel):not(.card-del):not(.card-pin):not(.card-menu):not(.card-flags) { opacity: 0.4; filter: grayscale(1); }
+.tile.cls-off > :not(.cls-skip):not(.cls-chip.off):not(.sel):not(.card-del):not(.card-pin):not(.card-menu):not(.card-flags) { opacity: 0.4; filter: grayscale(1); }
 .view-list .cls-skip, .view-details .cls-skip { position: static; flex: none; margin-right: 6px; }
 /* Bloqueo con PIN o contraseña (solo este dispositivo) */
 .lock-screen { position: fixed; inset: 0; z-index: 10000; background: var(--bg); display: flex; align-items: center; justify-content: center; padding: 16px; }
@@ -1720,3 +1720,6 @@ html.locked body > :not(.lock-screen):not(script) { visibility: hidden; }
 .yt-slot { position: relative; width: 100%; aspect-ratio: 16 / 9; background: #000; border-radius: 12px; overflow: hidden; }
 .yt-slot .yt-frame { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
 .cls-stage .cls-yt { width: min(100%, calc((100vh - 220px) * 16 / 9)); max-height: 100%; margin: auto; }
+
+/* Excluido de la clase: con un clic vuelve a incluirse. */
+.cls-chip.off { cursor: pointer; }

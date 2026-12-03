@@ -719,6 +719,8 @@ export function renderLibrary(root, libraryId) {
   const SEQ_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M8.6 7.6 20 18M8.6 16.4 20 6"/></svg>';
   // Eslabones: copiar el enlace original (YouTube, Instagram, TikTok, Drive…).
   const LINK_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13.5a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 0 0-6.4-6.4l-1.2 1.2"/><path d="M14 10.5a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1.2-1.2"/></svg>';
+  // Círculo tachado: excluir de la clase.
+  const SKIP_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M6 18 18 6"/></svg>';
   const UNPIN_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>';
   // Rutina fijada arriba aquí (cada carpeta o clase lo suyo).
   const rtTop = (r) => Boolean(r.topIn?.includes(place()));
@@ -732,10 +734,14 @@ export function renderLibrary(root, libraryId) {
   const isCover = (v) => coverable(v) && libraryById(folder.id)?.cover === v.id; // la carpeta tal como está ahora
   function menuItems(kind, id) {
     const item = (attr, icon, text, danger = false) => `<button type="button" role="menuitem" class="${danger ? 'danger' : ''}" ${attr}>${icon}<span>${text}</span></button>`;
+    const classLib = folder && isClass(folder) ? libraryById(folder.id) : null;
+    const classIt = classLib && classItems(classLib).find((it) => it.x.id === id);
+    const skipItem = classIt ? item(`data-cls-skip="${id}"`, SKIP_ICON, skipped(classLib, classIt) ? 'Volver a incluir en la clase' : 'Excluir de la clase') : '';
     if (kind === 'routine') {
       const r = state.routines.find((x) => x.id === id);
       if (!r) return '';
       return item(`data-pin-rt-here="${r.id}"`, PIN, rtTop(r) ? 'Quitar el pin' : 'Fijar arriba')
+        + skipItem
         + item(`data-unpin="${r.id}"`, UNPIN_ICON, isClass(folder) ? 'Quitar de la clase (la rutina no se borra)' : folder ? 'Quitar de esta carpeta (la rutina no se borra)' : 'Quitar de la página principal (la rutina no se borra)', true);
     }
     if (kind === 'library') {
@@ -756,6 +762,7 @@ export function renderLibrary(root, libraryId) {
       + (/^https?:\/\//i.test(v.source.url || '') ? item(`data-copy-link="${v.id}"`, LINK_ICON, 'Copiar enlace original') : '')
       + item(`data-pin-video="${v.id}"`, PIN, v.pinnedTop ? 'Quitar el pin' : 'Fijar arriba')
       + (coverable(v) ? item(`data-cover="${v.id}"`, COVER_ICON, isCover(v) ? 'Quitar de carátula de la clase' : 'Poner de carátula de la clase') : '')
+      + skipItem
       + (lockedIn(v, v.libraryId) ? '' : item(`data-del-video="${v.id}"`, TRASH_ICON, 'Borrar', true));
   }
   let cardPop = null; // { el, btn } del menú abierto
@@ -1007,9 +1014,9 @@ export function renderLibrary(root, libraryId) {
       if (!tile || tile.querySelector('.cls-chip')) continue;
       const off = skipped(lib, it);
       tile.classList.toggle('cls-off', off);
-      tile.insertAdjacentHTML('beforeend', `<button class="cls-skip${off ? ' on' : ''}" data-cls-skip="${it.x.id}" title="${off ? 'Volver a incluir en la clase' : 'Excluir de la clase: se queda en la carpeta, pero no se reproduce'}" aria-pressed="${off}">${off ? '↺' : '⊘'}</button>`);
+      // Excluir se hace desde el menú ⋮; lo excluido se ve aquí y con un clic vuelve a la clase.
       if (off) {
-        tile.insertAdjacentHTML('beforeend', '<button class="cls-chip" disabled title="No se reproduce en la clase">Excluido</button>');
+        tile.insertAdjacentHTML('beforeend', `<button class="cls-chip off" data-cls-skip="${it.x.id}" title="Volver a incluir en la clase">Excluido ↺</button>`);
         continue;
       }
       const ok = playable(it);
@@ -2090,6 +2097,7 @@ export function renderLibrary(root, libraryId) {
     const clsSkip = t.closest('[data-cls-skip]');
     if (clsSkip && isClass(folder)) {
       e.preventDefault();
+      closeCardMenu();
       const lib = libraryById(folder.id);
       const id = clsSkip.dataset.clsSkip;
       return setSkipped(lib, id, !lib.classItems?.[id]?.skip);

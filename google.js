@@ -384,27 +384,55 @@ async function accessToken() {
 
 // ---------- Google Drive (carpeta privada de la app) ----------
 
-/** Petición a Drive con la sesión; reintenta si Google va saturado o falla un momento. */
-async function drive(url, opts = {}, tries = 3) {
+// Pocas peticiones a la vez: Google corta («User rate limit exceeded») si llegan muchas juntas.
+// Solo cuenta hasta que llega la respuesta; lo que tarde en bajar el contenido no ocupa sitio.
+const DRIVE_AT_ONCE = 4;
+let driveBusy = 0;
+const driveQueue = [];
+async function driveSlot() {
+  if (driveBusy >= DRIVE_AT_ONCE) await new Promise((r) => driveQueue.push(r));
+  driveBusy++;
+}
+function driveFree() {
+  driveBusy--;
+  driveQueue.shift()?.();
+}
+
+const RATE_LIMIT = /rateLimitExceeded|userRateLimitExceeded|usageLimits|quotaExceeded|backendError/i;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Petición a Drive con la sesión; reintenta (esperando cada vez más) si Google va saturado o falla un momento. */
+async function drive(url, opts = {}, tries = 6) {
   for (let i = 0; ; i++) {
-    const res = await fetch(DRIVE + url, { ...opts, headers: { ...(opts.headers || {}), Authorization: `Bearer ${await accessToken()}` } }).catch((e) => {
-      throw gError('No se pudo conectar con Google Drive: ' + (e.cause?.code || e.message));
-    });
-    if ((res.status === 429 || res.status >= 500) && i < tries - 1) {
-      await new Promise((r) => setTimeout(r, 1000 * 2 ** i));
-      continue;
+    await driveSlot();
+    let res;
+    try {
+      res = await fetch(DRIVE + url, { ...opts, headers: { ...(opts.headers || {}), Authorization: `Bearer ${await accessToken()}` } }).catch((e) => {
+        throw gError('No se pudo conectar con Google Drive: ' + (e.cause?.code || e.message));
+      });
+    } finally {
+      driveFree();
     }
-    if (res.status === 401 && i < tries - 1) {
+    const last = i >= tries - 1;
+    if (res.status === 401 && !last) {
       tokens.expires_at = 0; // forzar a renovar el permiso
       continue;
     }
-    if (!res.ok) {
-      const msg = await res.text().catch(() => '');
-      // En la ventana de Google se puede desmarcar algún permiso: sin él, Drive responde 403.
-      if (res.status === 403 && /insufficient.{0,20}scopes|insufficientPermissions|ACCESS_TOKEN_SCOPE_INSUFFICIENT/i.test(msg)) throw gError('A la app le falta un permiso de Google Drive. Pulsa «Cerrar sesión», vuelve a «Iniciar sesión con Google» y marca todas las casillas de permisos (tus datos no se borran).');
-      throw gError(`Google Drive respondió ${res.status}${msg ? ': ' + msg.slice(0, 200) : ''}`);
+    if (res.ok) return res;
+    const msg = await res.text().catch(() => '');
+    const limited = res.status === 429 || (res.status === 403 && RATE_LIMIT.test(msg));
+    if ((limited || res.status >= 500) && !last) {
+      // Lo que pida Google (Retry-After) o 1, 2, 4, 8… s (hasta 30), con algo de azar para no volver todos a la vez.
+      const after = Number(res.headers.get('retry-after'));
+      await sleep(after > 0 ? Math.min(after, 60) * 1000 : Math.min(30_000, 1000 * 2 ** i) + Math.random() * 1000);
+      continue;
     }
-    return res;
+    // En la ventana de Google se puede desmarcar algún permiso: sin él, Drive responde 403.
+    if (res.status === 403 && /insufficient.{0,20}scopes|insufficientPermissions|ACCESS_TOKEN_SCOPE_INSUFFICIENT/i.test(msg)) throw gError('A la app le falta un permiso de Google Drive. Pulsa «Cerrar sesión», vuelve a «Iniciar sesión con Google» y marca todas las casillas de permisos (tus datos no se borran).');
+    if (limited) throw gError('Google Drive está recibiendo demasiadas peticiones de tu cuenta. Espera un par de minutos: la app lo vuelve a intentar sola.');
+    let text = msg;
+    try { text = JSON.parse(msg)?.error?.message || msg; } catch {}
+    throw gError(`Google Drive respondió ${res.status}${text ? ': ' + text.slice(0, 200) : ''}`);
   }
 }
 
