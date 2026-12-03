@@ -399,8 +399,143 @@ const WEB_LAZY = Boolean(globalThis.jrWeb);
 const SMALL_FILE = 5 * 1024 * 1024;
 const remoteFiles = new Map(); // nombre -> { id, size }: lo que hay en Drive (de la última vuelta)
 
+const fmtBytes = (n) => (n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(1)} GB` : (n ? `${Math.max(0.1, n / 1024 ** 2).toFixed(1)} MB` : "0 MB")).replace('.', ',');
+
+/**
+ * Avisos (uno por párrafo) de lo que se quedó sin subir en la última vuelta; los datos sí se
+ * sincronizaron. Se nombran los videos por su título si son pocos; si no, «N archivos».
+ */
+function notUploadedWarning(noRoom, failed, free) {
+  const who = (list) => {
+    const titles = list.map((x) => db.videos.find((v) => v.source?.file === x.f)?.title);
+    return titles.length <= 3 && titles.every(Boolean) ? titles.map((t) => `«${t}»`).join(', ') : `${list.length} ${list.length === 1 ? 'archivo' : 'archivos'}`;
+  };
+  const out = [];
+  if (noRoom.length) {
+    const total = fmtBytes(noRoom.reduce((s, x) => s + x.size, 0));
+    const left = fmtBytes(Number.isFinite(free) ? Math.max(0, free) : 0);
+    out.push(noRoom.length === 1
+      ? `${who(noRoom)} no cabe en tu Google Drive (${total}; quedan ${left} libres). Libera espacio en Google Drive (lo comparten Gmail y Google Fotos) y se subirá solo. Mientras, sigue guardado en este ordenador.`
+      : `${who(noRoom)} no caben en tu Google Drive (${total}; quedan ${left} libres). Libera espacio en Google Drive (lo comparten Gmail y Google Fotos) y se subirán solos. Mientras, siguen guardados en este ordenador.`);
+  }
+  if (failed.length && failed.every((x) => x.rate)) {
+    out.push(failed.length === 1
+      ? `${who(failed)} se subirá más tarde: Google Drive está recibiendo demasiadas peticiones de tu cuenta. La app lo vuelve a intentar sola dentro de un rato.`
+      : `${who(failed)} se subirán más tarde: Google Drive está recibiendo demasiadas peticiones de tu cuenta. La app lo vuelve a intentar sola dentro de un rato.`);
+  } else if (failed.length) {
+    const why = /[.!?»)]$/.test(failed[0].error) ? failed[0].error : failed[0].error + ".";
+    out.push(failed.length === 1
+      ? `${who(failed)} no se pudo subir ahora: ${why} Se vuelve a intentar solo.`
+      : `${who(failed)} no se pudieron subir ahora: ${why} Se vuelve a intentar solo.`);
+  }
+  return out.length ? out : null;
+}
+
+// ---------- un mismo video en varias carpetas: un solo archivo ----------
+
+// Huella (SHA-256 del archivo entero) de cada archivo, recordada mientras no cambie.
+const hashes = new Map(); // nombre -> { size, mtimeMs, hash }
+async function fileHash(name) {
+  const p = path.join(UPLOAD_DIR, name);
+  const st = await fsp.stat(p);
+  const known = hashes.get(name);
+  if (known && known.size === st.size && known.mtimeMs === st.mtimeMs) return known.hash;
+  const h = crypto.createHash('sha256');
+  for await (const chunk of fs.createReadStream(p)) h.update(chunk);
+  const hash = h.digest('hex');
+  hashes.set(name, { size: st.size, mtimeMs: st.mtimeMs, hash });
+  return hash;
+}
+
+/**
+ * Las copias de un video (en otra carpeta o clase) comparten su archivo: cada copia guarda lo suyo
+ * (carpeta, nombre, tramos y tiempos en las clases, lo excluido, la carátula…), pero el video está
+ * una sola vez aquí y en tu Drive. Esto junta las copias de antes, que tenían cada una su archivo
+ * (o el mismo video bajado dos veces): solo si son idénticos byte a byte. El que sobra se borra
+ * aquí, y de Drive en la limpieza de la sincronización. Devuelve cuántos videos cambian de archivo.
+ */
+let joining = null;
+function joinDuplicateVideos(progress = () => {}) {
+  if (WEB_LAZY || dataError) return Promise.resolve(0);
+  joining ||= (async () => {
+    // Archivo -> el video más antiguo que lo usa: así todos los ordenadores eligen el mismo.
+    const firstUse = new Map();
+    for (const v of db.videos) {
+      for (const f of [remoteCopy(v) ? null : v.source?.file, v.poster]) {
+        if (!f || !safeJoin(UPLOAD_DIR, f)) continue;
+        const key = `${v.createdAt || ''}~${v.id}`;
+        if (!firstUse.has(f) || key < firstUse.get(f)) firstUse.set(f, key);
+      }
+    }
+    // Solo se calcula la huella de los que tienen el mismo tamaño que otro.
+    const bySize = new Map();
+    for (const f of firstUse.keys()) {
+      let size = 0;
+      try {
+        size = fs.statSync(path.join(UPLOAD_DIR, f)).size;
+      } catch {}
+      if (size) bySize.set(size, [...(bySize.get(size) || []), f]);
+    }
+    const groups = [...bySize.values()].filter((g) => g.length > 1);
+    const total = groups.reduce((s, g) => s + g.length, 0);
+    let done = 0;
+    const keepOf = new Map(); // archivo repetido -> el que se queda
+    for (const g of groups) {
+      const byHash = new Map();
+      for (const f of g) {
+        progress(done++, total);
+        const h = await fileHash(f).catch(() => null);
+        if (h) byHash.set(h, [...(byHash.get(h) || []), f]);
+      }
+      for (const same of byHash.values()) {
+        if (same.length < 2) continue;
+        same.sort((a, b) => firstUse.get(a).localeCompare(firstUse.get(b)) || a.localeCompare(b));
+        for (const f of same.slice(1)) keepOf.set(f, same[0]);
+      }
+    }
+    if (!keepOf.size) return 0;
+    // (Mientras se calculaban las huellas pudo cambiar algo: se mira otra vez cada video.)
+    const here = (f) => fs.existsSync(path.join(UPLOAD_DIR, f));
+    const dropped = new Set();
+    let joined = 0;
+    for (const v of db.videos) {
+      const fileTo = !remoteCopy(v) && keepOf.get(v.source?.file);
+      const posterTo = keepOf.get(v.poster);
+      const okFile = fileTo && here(fileTo);
+      const okPoster = posterTo && here(posterTo);
+      if (!okFile && !okPoster) continue;
+      const before = structuredClone(v);
+      if (okFile) {
+        dropped.add(v.source.file);
+        v.source.file = fileTo;
+      }
+      if (okPoster) {
+        dropped.add(v.poster);
+        v.poster = posterTo;
+      }
+      libraryHistory.acceptAutomatic('videos', before, v, ['source', 'poster']);
+      joined++;
+    }
+    if (!joined) return 0;
+    await saveDb();
+    bumpData();
+    const used = referencedFiles(db);
+    for (const f of dropped) if (!used.has(f)) await removeUpload(f); // solo si ya no lo usa nada
+    console.log(`Copias idénticas juntadas: ${joined} videos comparten ahora un solo archivo.`);
+    return joined;
+  })().finally(() => (joining = null));
+  return joining;
+}
+
+// Tras bajar un video (p. ej. el mismo link en otra carpeta), por si ya estaba igual en otra.
+let joinTimer = null;
+function joinSoon() {
+  clearTimeout(joinTimer);
+  joinTimer = setTimeout(() => joinDuplicateVideos().catch((e) => console.error('[copias]', e.message)), 5000);
+}
+
 function makeSyncer(tag, P) {
-  const st = { state: 'off', last: null, error: null, progress: null };
+  const st = { state: 'off', last: null, error: null, warning: null, progress: null };
   let remoteVersion = null; // versión del db.json remoto que ya está juntada aquí
   let pushed = null; // los datos que se subieron la última vez
   let active = null; // la vuelta en curso
@@ -426,7 +561,7 @@ function makeSyncer(tag, P) {
     timer = setTimeout(() => sync().catch(() => {}), 4000);
   }
   function reset() {
-    Object.assign(st, { state: 'off', error: null, progress: null });
+    Object.assign(st, { state: 'off', error: null, warning: null, progress: null });
     remoteVersion = null;
     pushed = null;
   }
@@ -454,6 +589,11 @@ function makeSyncer(tag, P) {
         }
       }
 
+      // Copias idénticas de un mismo video: un solo archivo (antes de decidir qué subir).
+      await joinDuplicateVideos((done, total) => (st.progress = { done, total, what: 'Comparando videos' }))
+        .catch((e) => console.error('[copias]', e.message));
+      st.progress = null;
+
       // En la web: quitar los «no se pudo descargar» de videos que ahora se ven desde Drive.
       if (WEB_LAZY && tag === 'google') {
         let fixed = false;
@@ -477,7 +617,15 @@ function makeSyncer(tag, P) {
     // cada ordenador lo baja de allí (así no ocupa espacio dos veces).
     const linked = new Set(db.videos.filter(remoteCopy).map((v) => v.source.file));
       const here = (f) => fs.existsSync(path.join(UPLOAD_DIR, f));
-      const toUp = [...refs].filter((f) => !linked.has(f) && !files.has(f) && here(f));
+      const sizeOf = (f) => {
+        try {
+          return fs.statSync(path.join(UPLOAD_DIR, f)).size || 0;
+        } catch {
+          return 0;
+        }
+      };
+      // Primero lo pequeño (fotos y viñetas), los videos grandes al final.
+      const toUp = [...refs].filter((f) => !linked.has(f) && !files.has(f) && here(f)).map((f) => ({ f, size: sizeOf(f) })).sort((a, b) => a.size - b.size);
       if (tag === 'google') {
         remoteFiles.clear();
         for (const [name, f] of files) remoteFiles.set(name, f);
@@ -485,11 +633,35 @@ function makeSyncer(tag, P) {
       const toDown = [...refs].filter((f) => files.has(f) && !here(f) && !(WEB_LAZY && Number(files.get(f).size) > SMALL_FILE));
       const total = toUp.length + toDown.length;
       let done = 0;
-      for (const f of toUp) {
+      // Lo que no cabe en la nube se deja aquí (y se avisa) en vez de intentarlo en cada vuelta: un
+      // archivo que no se puede subir ya no frena a los demás ni a los datos.
+      let free = toUp.length && P.freeSpace ? await P.freeSpace().catch(() => Infinity) : Infinity;
+      const noRoom = [];
+      const failed = [];
+      for (const { f, size } of toUp) {
         st.progress = { done, total, what: 'Subiendo' };
-        const r = await P.uploadFile(f, await fsp.readFile(path.join(UPLOAD_DIR, f)));
-        files.set(f, { id: r.id, modifiedTime: now() });
         done++;
+        if (size > free) {
+          noRoom.push({ f, size });
+          continue;
+        }
+        const full = path.join(UPLOAD_DIR, f);
+        try {
+          // En el ordenador se manda leyendo del disco (un video de varios GB no se carga en memoria).
+          const r = await P.uploadFile(f, tag === 'google' && !WEB_LAZY ? { path: full } : await fsp.readFile(full));
+          files.set(f, { id: r.id, modifiedTime: now() });
+          free -= size;
+        } catch (e) {
+          if (e.auth) throw e;
+          console.error(`[${tag}] no se pudo subir ${f}:`, e.message);
+          if (e.full) {
+            noRoom.push({ f, size });
+            free = 0;
+            continue;
+          }
+          failed.push({ f, size, error: e.message, rate: Boolean(e.rateLimited) });
+          if (e.rateLimited) break; // Google pide calma: el resto, en la próxima vuelta
+        }
       }
       for (const f of toDown) {
         st.progress = { done, total, what: 'Bajando' };
@@ -521,6 +693,7 @@ function makeSyncer(tag, P) {
 
       st.state = 'idle';
       st.error = null;
+      st.warning = notUploadedWarning(noRoom, failed, free);
       st.last = now();
       st.progress = null;
       fails = 0;
@@ -641,6 +814,8 @@ if (!dataError) {
   setInterval(() => ms.sync().catch(() => {}), 60000);
   // Lo compartido: al arrancar y cada 2 minutos (para ver lo que añaden los demás y lo nuevo que te compartan).
   setTimeout(() => collab.sync().catch(() => {}), 3000);
+  // Copias idénticas de un mismo video: un solo archivo (también sin cuenta de Google).
+  setTimeout(() => joinDuplicateVideos().catch((e) => console.error('[copias]', e.message)), 20000);
   setInterval(() => collab.sync().catch(() => {}), Number(process.env.JR_COLLAB_EVERY) || 120000);
 }
 // Al cerrar, se quita la señal de «abierta» para que los demás no avisen en falso.
@@ -1380,6 +1555,7 @@ async function fetchVideo(v0) {
   if (got.title && !v.titleLocked) v.title = got.title.slice(0, 120);
   libraryHistory.acceptAutomatic('videos', before, v, ['source', 'poster', 'title']);
   await saveDb();
+  joinSoon(); // ¿el mismo video ya estaba bajado en otra carpeta? Entonces, un solo archivo.
 }
 
 async function deleteVideo(v) {
@@ -1590,28 +1766,21 @@ async function handleApi(req, res, parts) {
     return send(res, 200, { libraries, videos: videos.map(forClient), routines });
   }
   if (resource === 'copy' && !id && method === 'POST') {
-    // { videos, folders, target }: copias (con sus archivos) en la carpeta o biblioteca target.
-    // Una carpeta se copia entera, con sus subcarpetas. Los dibujos se quedan en el original.
+    // { videos, folders, target }: copias en la carpeta o biblioteca target. Una carpeta se copia
+    // entera, con sus subcarpetas. Los dibujos se quedan en el original.
+    // Cada copia es un elemento aparte (su carpeta, su nombre, sus tramos y tiempos en las clases…),
+    // pero el archivo del video y su portada se comparten: está una sola vez aquí y en tu Drive. Al
+    // borrar o cambiar una copia, el archivo se queda mientras otra lo use (ver removeUpload).
     const body = await readJson(req);
     const dest = find('libraries', body.target, 'Carpeta');
     const parentOf = (l) => (l.root ? null : l.id);
     const libraries = [];
     const videos = [];
-    const copyFile = async (name) => {
-      if (!name) return name;
-      const from = safeJoin(UPLOAD_DIR, name);
-      if (!from || !fs.existsSync(from)) return null;
-      const to = newId() + path.extname(name);
-      await fsp.copyFile(from, path.join(UPLOAD_DIR, to));
-      return to;
-    };
     const copyVideo = async (v, libraryId) => {
       const c = JSON.parse(JSON.stringify(v));
       Object.assign(c, { id: newId(), libraryId, createdAt: now() });
       delete c.addedBy;
       delete c.updatedAt;
-      if (c.source?.file && !c.source.drive) c.source.file = await copyFile(c.source.file);
-      if (c.poster) c.poster = await copyFile(c.poster);
       videos.push(c);
       return c.id;
     };

@@ -373,14 +373,18 @@ export function createCollab({ localDir, uploadDir, getDb, saveDb, markSaved, on
       for (let n = 0; n < up.length; n++) {
         const v = up[n];
         cs.progress = { done: n, total: up.length, what: 'Subiendo a tu Drive' };
-        const driveId = await google.uploadShared(v.source.file, await fsp.readFile(path.join(uploadDir, v.source.file)));
+        // Otra copia del mismo video (comparten archivo) ya subida por ti: se usa esa, sin subirlo
+        // otra vez. Si no, se sube (en el ordenador, leyendo del disco: sin cargarlo en memoria).
+        const twin = getDb().videos.find((x) => x.source?.file === v.source.file && x.source.drive && x.source.driveBy === my);
+        const file = path.join(uploadDir, v.source.file);
+        const driveId = twin ? twin.source.drive : await google.uploadShared(v.source.file, globalThis.jrWeb ? await fsp.readFile(file) : { path: file });
         const cur = getDb().videos.find((x) => x.id === v.id);
         if (cur && !cur.source.drive && cur.source.file === v.source.file) {
           const before = structuredClone(cur);
           Object.assign(cur.source, { drive: driveId, driveBy: my });
           onAutomaticChange('videos', before, cur, ['source']);
           changed = true;
-        } else {
+        } else if (!twin) {
           google.deleteFile(driveId).catch(() => {}); // mientras tanto se borró o cambió
         }
       }

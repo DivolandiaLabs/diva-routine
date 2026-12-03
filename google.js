@@ -398,8 +398,32 @@ function driveFree() {
   driveQueue.shift()?.();
 }
 
-const RATE_LIMIT = /rateLimitExceeded|userRateLimitExceeded|usageLimits|quotaExceeded|backendError/i;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Motivo y texto de un error de Drive ({ error: { message, errors: [{ reason }] } }). */
+function driveReason(body) {
+  try {
+    const e = JSON.parse(body)?.error || {};
+    return { reason: e.errors?.[0]?.reason || e.status || '', text: e.message || '' };
+  } catch {
+    return { reason: '', text: String(body || '').slice(0, 200) };
+  }
+}
+const isRateLimit = (status, reason) => status === 429 || (status === 403 && /^(rateLimitExceeded|userRateLimitExceeded)$/.test(reason));
+const FULL_MSG = 'Tu Google Drive está lleno: no cabe nada más. Libera espacio en Google Drive (lo comparten Gmail y Google Fotos).';
+const RATE_MSG = 'Google Drive está recibiendo demasiadas peticiones de tu cuenta. Espera un par de minutos: la app lo vuelve a intentar sola.';
+
+/** Error claro para una respuesta de Drive que no fue bien. */
+function driveError(status, body, what = '') {
+  const { reason, text } = driveReason(body);
+  console.error(`[google] Drive ${status} ${reason} ${text}`.trim());
+  if (reason === 'storageQuotaExceeded') return gError(FULL_MSG, { full: true });
+  if (isRateLimit(status, reason)) return gError(RATE_MSG, { rateLimited: true });
+  // En la ventana de Google se puede desmarcar algún permiso: sin él, Drive responde 403.
+  if (status === 403 && /insufficient.{0,20}scopes|insufficientPermissions|ACCESS_TOKEN_SCOPE_INSUFFICIENT/i.test(`${reason} ${body}`)) return gError('A la app le falta un permiso de Google Drive. Pulsa «Cerrar sesión», vuelve a «Iniciar sesión con Google» y marca todas las casillas de permisos (tus datos no se borran).');
+  if (what) return gError(`Google Drive respondió ${status} al subir «${what}».`);
+  return gError(`Google Drive respondió ${status}${text ? ': ' + text : ''}`);
+}
 
 /** Petición a Drive con la sesión; reintenta (esperando cada vez más) si Google va saturado o falla un momento. */
 async function drive(url, opts = {}, tries = 6) {
@@ -420,20 +444,20 @@ async function drive(url, opts = {}, tries = 6) {
     }
     if (res.ok) return res;
     const msg = await res.text().catch(() => '');
-    const limited = res.status === 429 || (res.status === 403 && RATE_LIMIT.test(msg));
-    if ((limited || res.status >= 500) && !last) {
+    if ((isRateLimit(res.status, driveReason(msg).reason) || res.status >= 500) && !last) {
       // Lo que pida Google (Retry-After) o 1, 2, 4, 8… s (hasta 30), con algo de azar para no volver todos a la vez.
       const after = Number(res.headers.get('retry-after'));
       await sleep(after > 0 ? Math.min(after, 60) * 1000 : Math.min(30_000, 1000 * 2 ** i) + Math.random() * 1000);
       continue;
     }
-    // En la ventana de Google se puede desmarcar algún permiso: sin él, Drive responde 403.
-    if (res.status === 403 && /insufficient.{0,20}scopes|insufficientPermissions|ACCESS_TOKEN_SCOPE_INSUFFICIENT/i.test(msg)) throw gError('A la app le falta un permiso de Google Drive. Pulsa «Cerrar sesión», vuelve a «Iniciar sesión con Google» y marca todas las casillas de permisos (tus datos no se borran).');
-    if (limited) throw gError('Google Drive está recibiendo demasiadas peticiones de tu cuenta. Espera un par de minutos: la app lo vuelve a intentar sola.');
-    let text = msg;
-    try { text = JSON.parse(msg)?.error?.message || msg; } catch {}
-    throw gError(`Google Drive respondió ${res.status}${text ? ': ' + text.slice(0, 200) : ''}`);
+    throw driveError(res.status, msg);
   }
+}
+
+/** Bytes libres en la cuenta de Google (Infinity si no tiene límite). */
+export async function freeSpace() {
+  const q = (await (await drive('/drive/v3/about?fields=storageQuota')).json()).storageQuota || {};
+  return q.limit ? Math.max(0, Number(q.limit) - (Number(q.usage) || 0)) : Infinity;
 }
 
 /** Espacio de la cuenta de Google (Drive, Gmail y Fotos comparten cuota) y lo que ocupa la app, en bytes. */
@@ -495,10 +519,14 @@ export async function downloadFile(id, dest) {
  * grandes. Devuelve { id, version }.
  */
 export async function uploadFile(name, body, { id = null, type = 'application/octet-stream', parents = ['appDataFolder'] } = {}) {
+  // { path }: se manda leyendo del disco, sin cargar el archivo en memoria (videos de varios GB).
+  if (body?.path) body = await fs.openAsBlob(body.path);
+  const size = body.size ?? Buffer.byteLength(body);
   const meta = id ? {} : { name, parents };
+  // Con el tamaño por delante, si no cabe Google lo dice ya, antes de mandar nada.
   const start = await drive(`/upload/drive/v3/files${id ? '/' + id : ''}?uploadType=resumable&fields=id,version`, {
     method: id ? 'PATCH' : 'POST',
-    headers: { 'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': type },
+    headers: { 'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': type, 'X-Upload-Content-Length': String(size) },
     body: JSON.stringify(meta),
   });
   const location = start.headers.get('location');
@@ -506,7 +534,7 @@ export async function uploadFile(name, body, { id = null, type = 'application/oc
   const res = await fetch(location, { method: 'PUT', headers: { 'Content-Type': type }, body }).catch((e) => {
     throw gError('Se cortó la subida a Google Drive: ' + (e.cause?.code || e.message));
   });
-  if (!res.ok) throw gError(`Google Drive respondió ${res.status} al subir «${name}».`);
+  if (!res.ok) throw driveError(res.status, await res.text().catch(() => ''), name);
   return res.json();
 }
 

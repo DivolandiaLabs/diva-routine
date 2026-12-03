@@ -174,7 +174,8 @@ function mountSettings(root, section) {
   const drawGoogle = () => {
     const box = root.querySelector('#googleCard');
     if (!box || !g) return;
-    const err = g.error ? `<p class="ig-msg error">${esc(g.error)}</p>` : '';
+    const err = (g.error ? `<p class="ig-msg error">${esc(g.error)}</p>` : '')
+      + (g.connected && !g.error && g.warning ? g.warning.map((w) => `<p class="ig-msg warn">${esc(w)}</p>`).join('') : '');
     let body;
     if (!g.configured || changingClient) {
       body = `
@@ -202,7 +203,8 @@ function mountSettings(root, section) {
       const p = g.progress;
       const line = g.state === 'syncing'
         ? `Sincronizando…${p?.total ? ` ${esc(p.what)} ${p.done + 1} de ${p.total}` : ''}`
-        : g.state === 'error' ? 'No se pudo sincronizar (mira el mensaje).' : g.last ? `Todo sincronizado · ${timeOf(g.last)}` : 'Preparando…';
+        : g.state === 'error' ? 'No se pudo sincronizar (mira el mensaje).'
+        : g.last ? (g.warning ? `Datos sincronizados, faltan algunos archivos · ${timeOf(g.last)}` : `Todo sincronizado · ${timeOf(g.last)}`) : 'Preparando…';
       body = `
         <dl class="set-list">
           <dt>Cuenta</dt><dd><b>${esc(g.email || 'Google')}</b></dd>
