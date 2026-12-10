@@ -527,6 +527,150 @@ function joinDuplicateVideos(progress = () => {}) {
   return joining;
 }
 
+// ---------- videos de YouTube bajados antes en 4K/1080p: a 720p ----------
+
+/**
+ * Los videos de YouTube se bajaban en la mejor calidad (a menudo 4K): ocupaban muchos GB aquí y
+ * en Drive. Ahora se bajan a 720p, y los de antes se pasan a 720p (H.264 + AAC) aquí, de uno en
+ * uno y con poca prioridad, para no frenar el ordenador. Al acabar cada uno, sus videos (y sus
+ * copias en otras carpetas) usan el archivo nuevo; el grande se borra aquí, y de Drive en la
+ * limpieza de la sincronización. Los tiempos de las clases y los dibujos no cambian: es el mismo
+ * video, solo más pequeño. Necesita ffmpeg; sin él, no hace nada.
+ */
+const isYouTube = (url) => /^https?:\/\/([\w-]+\.)?(youtube\.com|youtu\.be)\//i.test(url || '');
+const compact = { state: 'idle', done: 0, total: 0, current: null, percent: 0, saved: 0, error: null };
+const compactChecked = new Map(); // archivo -> 'ok' (ya pequeño) | 'skip' (no se pudo): no se mira otra vez
+let compactChild = null;
+process.on('exit', () => compactChild?.kill());
+
+async function probe(file) {
+  const r = await run('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_type,codec_name,height:format=duration', '-of', 'json', file]);
+  if (r.code !== 0) return null;
+  try {
+    const j = JSON.parse(r.out);
+    const video = (j.streams || []).find((s) => s.codec_type === 'video');
+    const audio = (j.streams || []).find((s) => s.codec_type === 'audio');
+    return { height: video?.height || 0, audio: audio?.codec_name || null, duration: Number(j.format?.duration) || 0 };
+  } catch {
+    return null;
+  }
+}
+
+/** Pasa un archivo a 720p. Devuelve la ruta del nuevo (en la carpeta temporal) o null. */
+function encode720(src, info, dest, onPercent) {
+  return new Promise((resolve) => {
+    const args = ['-hide_banner', '-nostdin', '-y', '-i', src, '-map', '0:v:0', '-map', '0:a:0?',
+      '-vf', `scale=-2:${MAX_H}`, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p',
+      ...(info.audio === 'aac' ? ['-c:a', 'copy'] : ['-c:a', 'aac', '-b:a', '128k']),
+      '-movflags', '+faststart', '-progress', 'pipe:1', '-nostats', dest];
+    let child;
+    try {
+      child = spawn('ffmpeg', args, { windowsHide: true });
+    } catch {
+      return resolve(false);
+    }
+    compactChild = child;
+    try {
+      os.setPriority(child.pid, os.constants.priority.PRIORITY_LOW);
+    } catch {}
+    let buf = '';
+    child.stdout.on('data', (d) => {
+      buf += d;
+      const m = [...buf.matchAll(/out_time_us=(\d+)/g)].pop();
+      if (m && info.duration) onPercent(Math.min(99, Math.round(Number(m[1]) / 1e6 / info.duration * 100)));
+      buf = buf.slice(-200);
+    });
+    child.stderr.on('data', () => {});
+    child.on('error', () => resolve(false));
+    child.on('close', (code) => {
+      compactChild = null;
+      resolve(code === 0);
+    });
+  });
+}
+
+let compacting = null;
+function compactYouTubeVideos() {
+  if (WEB_LAZY || dataError) return Promise.resolve(0);
+  compacting ||= (async () => {
+    if (!(await hasFfmpeg())) return 0;
+    // Con la carpeta de datos compartida entre ordenadores, lo hace uno solo (el que esté solo).
+    if (SHARED && (await othersOpen())) return 0;
+    // Archivos de videos de YouTube que hay aquí (no los que viven en otra nube o en carpetas compartidas).
+    const linked = new Set(db.videos.filter(remoteCopy).map((v) => v.source.file));
+    const files = [...new Set(db.videos
+      .filter((v) => isYouTube(v.source?.url) && v.source?.file && !remoteCopy(v) && v.source.mediaType !== 'image')
+      .map((v) => v.source.file))]
+      .filter((f) => !linked.has(f) && !compactChecked.has(f) && safeJoin(UPLOAD_DIR, f) && fs.existsSync(path.join(UPLOAD_DIR, f)));
+    // Primero ver cuáles pasan de 720p.
+    const big = [];
+    for (const f of files) {
+      const info = await probe(path.join(UPLOAD_DIR, f));
+      if (!info) {
+        compactChecked.set(f, 'skip');
+        continue;
+      }
+      if (info.height > MAX_H) big.push({ f, info });
+      else compactChecked.set(f, 'ok');
+    }
+    if (!big.length) return 0;
+    Object.assign(compact, { state: 'working', done: 0, total: big.length, current: null, percent: 0, error: null });
+    let changed = 0;
+    for (const { f, info } of big) {
+      const src = path.join(UPLOAD_DIR, f);
+      const title = db.videos.find((v) => v.source?.file === f)?.title || null;
+      Object.assign(compact, { current: title, percent: 0 });
+      await fsp.mkdir(TEMP_DIR, { recursive: true });
+      const name = newId() + '.mp4';
+      const tmp = path.join(TEMP_DIR, 'compact-' + name);
+      const ok = await encode720(src, info, tmp, (p) => (compact.percent = p));
+      compact.done++;
+      let oldSize = 0;
+      let newSize = 0;
+      try {
+        oldSize = (await fsp.stat(src)).size;
+        newSize = ok ? (await fsp.stat(tmp)).size : 0;
+      } catch {}
+      const out = ok && newSize ? await probe(tmp) : null;
+      // Solo si de verdad es el mismo video (misma duración, con sonido si lo tenía) y ocupa menos.
+      const good = out && out.height && out.height <= MAX_H && Math.abs(out.duration - info.duration) <= 1.5
+        && (!info.audio || out.audio) && newSize < oldSize * 0.9;
+      if (!good) {
+        compactChecked.set(f, 'skip');
+        await fsp.unlink(tmp).catch(() => {});
+        if (!ok) console.warn('[720p] no se pudo convertir', f);
+        continue;
+      }
+      // Mientras se convertía pudo cambiar algo (otro ordenador, o lo borraste): se mira otra vez.
+      const users = db.videos.filter((v) => v.source?.file === f);
+      if (!users.length || users.some(remoteCopy)) {
+        await fsp.unlink(tmp).catch(() => {});
+        continue;
+      }
+      await moveFile(tmp, path.join(UPLOAD_DIR, name));
+      for (const v of users) {
+        const before = structuredClone(v);
+        v.source.file = name;
+        libraryHistory.acceptAutomatic('videos', before, v, ['source']);
+      }
+      compactChecked.set(name, 'ok');
+      await saveDb();
+      bumpData();
+      await removeUpload(f);
+      compact.saved += oldSize - newSize;
+      changed++;
+      console.log(`[720p] «${title || f}»: ${fmtBytes(oldSize)} → ${fmtBytes(newSize)}`);
+    }
+    Object.assign(compact, { state: 'done', current: null, percent: 0 });
+    return changed;
+  })().catch((e) => {
+    Object.assign(compact, { state: 'done', current: null, error: String(e.message || e) });
+    console.error('[720p]', e.message);
+    return 0;
+  }).finally(() => (compacting = null));
+  return compacting;
+}
+
 // Tras bajar un video (p. ej. el mismo link en otra carpeta), por si ya estaba igual en otra.
 let joinTimer = null;
 function joinSoon() {
@@ -716,7 +860,7 @@ const SYNCERS = [gs, ms];
 const gsync = gs.st;
 const syncGoogle = gs.sync;
 
-const googleInfo = () => ({ ...google.status(), ...gs.info() });
+const googleInfo = () => ({ ...google.status(), ...gs.info(), compact: { ...compact } });
 const megaInfo = () => ({ ...mega.status(), ...ms.info() });
 const updateInfo = () => (DESKTOP ? { desktop: true, current: DESKTOP.version, ...DESKTOP.update } : { desktop: false });
 
@@ -816,6 +960,8 @@ if (!dataError) {
   setTimeout(() => collab.sync().catch(() => {}), 3000);
   // Copias idénticas de un mismo video: un solo archivo (también sin cuenta de Google).
   setTimeout(() => joinDuplicateVideos().catch((e) => console.error('[copias]', e.message)), 20000);
+  // Videos de YouTube bajados antes en 4K/1080p: a 720p (después de juntar las copias).
+  setTimeout(() => joinDuplicateVideos().catch(() => {}).then(compactYouTubeVideos), Number(process.env.JR_COMPACT_AFTER) || 60000);
   setInterval(() => collab.sync().catch(() => {}), Number(process.env.JR_COLLAB_EVERY) || 120000);
 }
 // Al cerrar, se quita la señal de «abierta» para que los demás no avisen en falso.

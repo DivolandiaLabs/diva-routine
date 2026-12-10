@@ -171,6 +171,20 @@ function mountSettings(root, section) {
 
   const timeOf = (iso) => (iso ? new Date(iso).toLocaleString(lang, { dateStyle: 'short', timeStyle: 'short' }) : '');
 
+  // Videos de YouTube de antes (4K/1080p) pasándose a 720p para que ocupen menos.
+  const compactHtml = () => {
+    const k = g?.compact;
+    if (!k) return '';
+    if (k.state === 'working') {
+      const now = esc(tr(`Reduciendo videos de YouTube a 720p para que ocupen menos: ${k.done + 1} de ${k.total}`));
+      const which = k.current ? ` · «${esc(k.current)}» ${k.percent}%` : '';
+      const saved = k.saved ? ` · ${esc(tr(`ahorrados ${size(k.saved)}`))}` : '';
+      return `<p class="ig-msg"><span class="spin"></span> ${now}${which}${saved}</p>`;
+    }
+    if (k.state === 'done' && k.saved) return `<p class="ig-msg">${esc(tr(`Videos de YouTube reducidos a 720p: ahorrados ${size(k.saved)}.`))}</p>`;
+    return '';
+  };
+
   const drawGoogle = () => {
     const box = root.querySelector('#googleCard');
     if (!box || !g) return;
@@ -219,7 +233,7 @@ function mountSettings(root, section) {
     }
     box.innerHTML = `
       <h3>Tu cuenta</h3>
-      ${err}${body}`;
+      ${err}${compactHtml()}${body}`;
     if (g.connected && Date.now() - spaceAt > 60_000) loadSpace();
   };
 
