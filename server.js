@@ -1183,16 +1183,27 @@ async function ytdlp() {
   return tool;
 }
 
-/** ffmpeg (para juntar imagen y sonido de YouTube en la mejor calidad), si el ordenador lo tiene. */
+/** ffmpeg (para juntar imagen y sonido de YouTube en 720p), si el ordenador lo tiene. */
 let ffmpegOk;
 const hasFfmpeg = async () => (ffmpegOk ??= (await run('ffmpeg', ['-version']).catch(() => ({ code: 1 }))).code === 0);
 /**
  * Qué formato pedir. Siempre con sonido: YouTube da a menudo la imagen y el sonido por separado
  * y, sin ffmpeg para juntarlos, antes podía quedarse un MP4 solo de imagen (sin sonido).
+ * Como mucho 720p: para aprender una coreografía basta, y un 1080p o 4K ocupa de 2 a 8 veces
+ * más (en el disco y en Google Drive). Se prefiere H.264, que se reproduce en cualquier
+ * móvil o navegador; si no hay, el formato más pequeño de los que quedan.
  */
+const MAX_H = 720;
 const formatArgs = async () => ((await hasFfmpeg())
-  ? ['-f', 'bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4][acodec!=none]/bv*+ba/b', '--merge-output-format', 'mp4']
-  : ['-f', 'b[ext=mp4][acodec!=none][vcodec!=none]/b[acodec!=none][vcodec!=none]/b']);
+  ? ['-f', [
+      `bv*[height<=${MAX_H}][ext=mp4][vcodec^=avc1]+ba[ext=m4a]`,
+      `bv*[height<=${MAX_H}][ext=mp4]+ba[ext=m4a]`,
+      `b[height<=${MAX_H}][ext=mp4][acodec!=none]`,
+      `bv*[height<=${MAX_H}]+ba`,
+      `b[height<=${MAX_H}]`,
+      'wv*[ext=mp4]+ba[ext=m4a]/wv*+ba/w',
+    ].join('/'), '--merge-output-format', 'mp4']
+  : ['-f', `b[height<=${MAX_H}][ext=mp4][acodec!=none][vcodec!=none]/b[height<=${MAX_H}][acodec!=none][vcodec!=none]/w[acodec!=none][vcodec!=none]/w`]);
 
 /** Descarga un video. Devuelve { file, title }. */
 async function downloadWithYtDlp(url, more = []) {
