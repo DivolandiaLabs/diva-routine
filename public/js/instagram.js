@@ -1,6 +1,7 @@
 // Ventana de Instagram: conectar tu cuenta (con tu cookie de sesión) e importar tus colecciones de Guardados.
 import { api } from './api.js';
 import { lang, tr } from './i18n.js';
+import { markerHref } from './ig-marker.js';
 
 const ALL_SAVED = 'ALL_MEDIA_AUTO_COLLECTION'; // «Todas las publicaciones guardadas»
 import { state, emit, esc, toast, upsert, canDownload, queueDownload, libraryLabel, libraryChoices, ask } from './store.js';
@@ -110,6 +111,7 @@ export function openInstagram({ view = state.instagram.connected ? 'collections'
     dlg.innerHTML = `
       ${head('Conectar tu Instagram')}
       ${msg ? `<p class="ig-msg error">${esc(msg)}</p>` : ''}
+      <p class="ig-alt">¿Prefieres no conectar tu cuenta? <button class="btn small" data-ig="marker">Importar con el marcador del navegador</button></p>
       ${step === 0 ? '<p>La app entra con <b>tu sesión</b> para leer tus colecciones de Guardados y descargar sus videos. Se hace una vez, en 5 pasos (unos 2 minutos). La sesión se guarda solo en este ordenador y solo se envía a Instagram.</p>' : ''}
       <div class="tuto">
         <div class="tuto-pic" aria-hidden="true">${s.pic}</div>
@@ -157,6 +159,24 @@ export function openInstagram({ view = state.instagram.connected ? 'collections'
     } catch (e) {
       showConnect(e.message);
     }
+  }
+
+  // ---------- sin conectar la cuenta: el marcador «Diva Routine» del navegador ----------
+
+  function showMarker() {
+    dlg.innerHTML = `
+      ${head('Importar sin conectar tu cuenta')}
+      <p>Las colecciones de Guardados son privadas: Instagram solo te las enseña a ti, con tu sesión iniciada. Con este marcador la colección se lee en tu navegador, donde ya tienes Instagram abierto, y Diva Routine no necesita tu sesión.</p>
+      <ol class="ig-steps">
+        <li><p>Arrastra este botón a la <b>barra de marcadores</b> de tu navegador (si no la ves, pulsa <kbd>Ctrl</kbd>+<kbd>Mayús</kbd>+<kbd>B</kbd>):</p>
+          <p><a class="btn primary ig-marker" href="${esc(markerHref())}" draggable="true" data-ig="marker-link">Diva Routine</a></p>
+          <p class="hint">¿No se deja arrastrar? <button class="btn small" data-ig="marker-copy">Copiar el marcador</button> y, en el navegador, haz clic derecho en la barra de marcadores → <b>Añadir página…</b>: de nombre «Diva Routine» y en <b>URL</b> pega con <kbd>Ctrl</kbd>+<kbd>V</kbd>.</p></li>
+        <li><p>En <a href="https://www.instagram.com/" target="_blank" rel="noopener">instagram.com ↗</a>, abre la colección: tu perfil → <b>Guardado</b> → la colección.</p></li>
+        <li><p>Pulsa el marcador <b>Diva Routine</b>. Lee la colección y te dice cuántas publicaciones tiene. Pulsa <b>Copiar</b>.</p></li>
+        <li><p>Vuelve aquí, abre <b>Importar</b>, pega con <kbd>Ctrl</kbd>+<kbd>V</kbd> y pulsa <b>Importar</b>. Los videos se descargan solos.</p></li>
+      </ol>
+      <p class="hint">Importa lo copiado ese mismo día: los enlaces de los videos caducan a los pocos días. Para traer lo nuevo de la colección, repite los pasos 2 a 4: solo se añade lo que falte.</p>
+      <footer><button class="btn ghost" data-ig="back">← Conectar tu cuenta</button><span class="hint"></span><button class="btn primary" data-ig="close">Entendido</button></footer>`;
   }
 
   // ---------- colecciones ----------
@@ -287,6 +307,19 @@ export function openInstagram({ view = state.instagram.connected ? 'collections'
       showConnect();
     }
     else if (act === 'connect') connect($('#igSession').value);
+    else if (act === 'marker') showMarker();
+    else if (act === 'back') showConnect();
+    else if (act === 'marker-link') {
+      e.preventDefault(); // aquí no hace nada: se usa desde la barra de marcadores, en instagram.com
+      toast('Arrástralo a la barra de marcadores de tu navegador y púlsalo allí, con la colección abierta en instagram.com.');
+    } else if (act === 'marker-copy') {
+      try {
+        await navigator.clipboard.writeText(markerHref());
+        toast('Marcador copiado. Pégalo como URL de un marcador nuevo en tu navegador.');
+      } catch {
+        toast('No se pudo copiar el marcador.', 'error');
+      }
+    }
     else if (act === 'import') importSelected(btn);
     else if (act === 'add-link') addByLink();
     else if (act === 'disconnect') {
@@ -298,6 +331,7 @@ export function openInstagram({ view = state.instagram.connected ? 'collections'
     }
   });
 
-  if (view === 'connect') showConnect(message);
+  if (view === 'marker') showMarker();
+  else if (view === 'connect') showConnect(message);
   else showCollections();
 }

@@ -179,7 +179,7 @@ export async function restoreDrawings(id) {
  * Se puede bajar el archivo: de su link (yt-dlp, o Instagram con tu cuenta conectada) o, si es
  * de una carpeta compartida, del Drive de quien lo añadió.
  */
-export const canDownload = (v) => v.source.platform !== 'spotify' && (Boolean(v.source.drive) || v.source.platform === 'cloud' || (Boolean(v.source.url) && (state.ytdlp || (v.source.platform === 'instagram' && state.instagram.connected))));
+export const canDownload = (v) => v.source.platform !== 'spotify' && (Boolean(v.source.drive) || v.source.platform === 'cloud' || Boolean(v.source.direct) || (Boolean(v.source.url) && (state.ytdlp || (v.source.platform === 'instagram' && state.instagram.connected))));
 
 // ---------- compartido con otras personas ----------
 

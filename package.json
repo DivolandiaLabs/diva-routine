@@ -1,7 +1,7 @@
 {
   "name": "diva-routine",
   "productName": "Diva Routine",
-  "version": "1.0.132",
+  "version": "1.0.133",
   "description": "Rutinas de entrenamiento de jazz: biblioteca de videos/links, extracción de técnica y tablas visuales",
   "author": "Divolandia",
   "private": true,
@@ -12,7 +12,8 @@
     "app": "electron .",
     "instalador": "node desktop/preparar.js && electron-builder --win --publish never",
     "publicar": "node desktop/preparar.js && node desktop/publicar.js",
-    "web": "node web/build.mjs"
+    "web": "node web/build.mjs",
+    "publicar-web": "node web/build.mjs && node web/publicar-web.mjs"
   },
   "engines": {
     "node": ">=18"

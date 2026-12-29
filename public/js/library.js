@@ -28,6 +28,7 @@ import { openNet, NET_INFO } from './redes.js';
 import { openShare, SHARE_TAG } from './share.js';
 import { VIEWS, VIEW_ICON, SORTS, PIN } from './views.js';
 import { lang, tr } from './i18n.js';
+import { isBundle } from './ig-marker.js';
 
 const URL_RE = /^https?:\/\//i;
 // Un link de la propia app (al arrastrar una pestaña o un recuadro) no es algo que importar.
@@ -39,7 +40,8 @@ const ownLink = (u) => {
     return true;
   }
 };
-const importable = (u) => URL_RE.test(u) && !ownLink(u);
+// También lo que copia el marcador «Diva Routine» en una colección de Instagram.
+const importable = (u) => isBundle(u) || (URL_RE.test(u) && !ownLink(u));
 
 const svg = (body) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
 const PENCIL = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20l4-1 11-11a2.1 2.1 0 0 0-3-3L5 16z"/></svg>';
@@ -1191,17 +1193,20 @@ export function renderLibrary(root, libraryId) {
 
   async function importLinks(urls, target) {
     if (!urls.length) return;
-    toast(urls.some((u) => /playlist\?|\/saved\b/.test(u)) ? 'Leyendo la lista o colección…' : 'Importando…');
+    toast(urls.some((u) => isBundle(u) || /playlist\?|\/saved\b/.test(u)) ? 'Leyendo la lista o colección…' : 'Importando…');
     try {
-      const { created, errors } = await api.addLinks(urls, target);
+      const { created, errors, retry = [] } = await api.addLinks(urls, target);
       created.forEach((v) => upsert('videos', v));
+      retry.forEach((v) => upsert('videos', v)); // ya estaban, sin bajar: se reintentan con su enlace nuevo
+      queueDownload(retry.map((v) => v.id));
       if ($('#links')) $('#links').value = errors.map((e) => e.split(': ')[0]).join('\n'); // los que fallaron, para reintentar
+      countLinks();
       if (errors.length) toast(`${created.length} importado(s). No se pudieron importar ${errors.length}:\n${errors.slice(0, 3).join('\n')}`, 'error');
       else toast(`${created.length} elemento(s) importado(s)${created.some(canDownload) ? '. Se descargan solos.' : ''}`);
       queueDownload(created.filter(canDownload).map((v) => v.id));
       if (created.length) await refresh(); // puede haber una carpeta nueva (colección de Instagram)
       emit('data');
-      if (errors.some((e) => /Conectar Instagram/.test(e))) openInstagram({ view: 'connect', message: 'Para importar colecciones privadas, conecta primero tu cuenta.' });
+      if (errors.some((e) => /marcador «Diva Routine»/.test(e))) openInstagram({ view: 'marker' });
     } catch (e) {
       toast(e.message, 'error');
     }
@@ -1228,8 +1233,10 @@ export function renderLibrary(root, libraryId) {
     const box = $('#pasteThumbs');
     if (!box) return;
     box.innerHTML = pasted.map((p, i) => `<figure><img src="${p.url}" alt="Imagen pegada ${i + 1}"><button class="x" data-unpaste="${i}" title="Quitar">✕</button></figure>`).join('');
-    const urls = ($('#links')?.value || '').split(/\s+/).filter(importable).length;
-    const parts = [urls && `${urls} link${urls === 1 ? '' : 's'}`, pasted.length && `${pasted.length} imagen${pasted.length === 1 ? '' : 'es'}`].filter(Boolean).map(tr);
+    const all = ($('#links')?.value || '').split(/\s+/).filter(importable);
+    const urls = all.filter((u) => !isBundle(u)).length;
+    const cols = all.length - urls;
+    const parts = [cols && `${cols} colección${cols === 1 ? '' : 'es'} de Instagram`, urls && `${urls} link${urls === 1 ? '' : 's'}`, pasted.length && `${pasted.length} imagen${pasted.length === 1 ? '' : 'es'}`].filter(Boolean).map(tr);
     $('[data-act="import"]').textContent = parts.length ? `Importar ${parts.join(` ${tr('y')} `)}` : 'Importar';
   };
 
@@ -1266,9 +1273,11 @@ export function renderLibrary(root, libraryId) {
     countLinks();
   }
   function countLinks() {
-    const n = $('#links')?.value.split(/\s+/).filter(importable).length || 0;
+    const all = $('#links')?.value.split(/\s+/).filter(importable) || [];
+    const cols = all.filter(isBundle).length;
+    const n = all.length - cols;
     const out = $('#linkCount');
-    if (out) out.textContent = n ? tr(`${n} link${n === 1 ? '' : 's'} para importar`) : '';
+    if (out) out.textContent = [cols && tr(`${cols} colección${cols === 1 ? '' : 'es'} de Instagram para importar`), n && tr(`${n} link${n === 1 ? '' : 's'} para importar`)].filter(Boolean).join(' · ');
   }
 
   // Carpeta nueva dentro de la elegida en «Importar en», que pasa a ser el destino.

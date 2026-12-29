@@ -436,6 +436,22 @@ async function downloadTo(url, dest) {
   }
 }
 
+/**
+ * Descarga con el enlace directo que copió el marcador «Diva Routine» (sin ninguna sesión: el
+ * enlace lleva su propia firma y caduca a los días). Devuelve { file, mediaType }.
+ */
+// Los archivos de Instagram vienen de sus servidores de contenido (IG_CDN_TEST: otro, para las pruebas).
+export const isIgCdn = (url) => /^https:\/\/[a-z0-9.-]+\.(cdninstagram\.com|fbcdn\.net)\//i.test(String(url)) || Boolean(process.env.IG_CDN_TEST && String(url).startsWith(process.env.IG_CDN_TEST));
+
+export async function downloadDirect(url, kind, dir, base) {
+  if (!isIgCdn(url)) throw igError('Enlace de Instagram no válido.');
+  const image = kind === 'image';
+  const ext = image ? ((new URL(url).pathname.match(/\.(jpe?g|png|webp)$/i) || [])[0] || '.jpg').toLowerCase() : '.mp4';
+  const file = base + ext;
+  await downloadTo(url, path.join(dir, file));
+  return { file, mediaType: image ? 'image' : 'video' };
+}
+
 /** Descarga el video (o la foto) de un post con tu sesión. Devuelve { file, mediaType }. */
 export async function download(source, dir, base) {
   const pk = source.igPk || pkFromUrl(source.url);

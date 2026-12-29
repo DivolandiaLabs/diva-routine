@@ -1041,6 +1041,42 @@ function titleFromUrl(url) {
 const isPlaylist = (url) => /youtube\.com\/playlist\?/i.test(url);
 const isIgCollection = (url) => /instagram\.com\/[^/]+\/saved\//i.test(url);
 
+// Lo que copia el marcador «Diva Routine» en instagram.com (public/js/ig-marker.js): los posts
+// de una colección con el enlace directo de cada video. Solo se aceptan enlaces de Instagram.
+const IG_BUNDLE = 'DIVA-ROUTINE-IG:';
+const IG_POST = /^https:\/\/www\.instagram\.com\/(p|reel)\/[A-Za-z0-9_-]+\/$/;
+function readIgBundle(raw) {
+  let data;
+  try {
+    data = JSON.parse(Buffer.from(raw.slice(IG_BUNDLE.length), 'base64').toString('utf8'));
+  } catch {
+    throw fail(400, 'El texto copiado con el marcador está incompleto. Vuelve a pulsar «Copiar» en instagram.com y pégalo otra vez.');
+  }
+  const id = String(data?.id || '');
+  if (data?.v !== 1 || !/^(\d+|ALL_MEDIA_AUTO_COLLECTION)$/.test(id) || !Array.isArray(data.items)) {
+    throw fail(400, 'El texto copiado con el marcador no es válido. Vuelve a copiarlo en instagram.com.');
+  }
+  const entries = [];
+  for (const it of data.items.slice(0, 5000)) {
+    if (!IG_POST.test(String(it?.url)) || !/^\d+$/.test(String(it.pk))) continue;
+    const index = Number.isInteger(it.index) ? it.index : null;
+    const code = it.url.split('/')[4];
+    entries.push({
+      url: it.url,
+      title: String(it.title || `Instagram ${code}`).slice(0, 120),
+      igPk: String(it.pk),
+      igIndex: index,
+      key: ig.postKey(code, index),
+      thumb: ig.isIgCdn(it.thumb) ? it.thumb : null,
+      direct: ig.isIgCdn(it.media) ? it.media : null,
+      directKind: it.kind === 'image' ? 'image' : 'video',
+    });
+  }
+  if (!entries.length) throw fail(400, 'No hay publicaciones en lo copiado con el marcador.');
+  const name = String(data.name || 'Instagram').replace(/\s+/g, ' ').trim().slice(0, 60) || 'Instagram';
+  return { id, name: id === ig.ALL_SAVED ? 'Guardados de Instagram' : name, entries };
+}
+
 // ---------- utilidades HTTP ----------
 
 function send(res, status, body, headers = {}) {
@@ -1400,6 +1436,21 @@ async function downloadSource(source) {
     return { file, mediaType: IMAGE_EXT.has(path.extname(file)) ? 'image' : 'video' };
   }
   if (source.platform === 'cloud') return cloud.download(source.ref, UPLOAD_DIR, newId());
+  if (source.platform === 'instagram' && source.direct) {
+    try {
+      return { ...(await ig.downloadDirect(source.direct, source.directKind, UPLOAD_DIR, newId())), title: null };
+    } catch (e) {
+      // Caducado (a los días): con tu cuenta conectada, o el descargador, si el post es público.
+      if (!ig.hasSession() && !(await ytdlpAvailable())) throw e;
+      if (!ig.hasSession()) {
+        try {
+          return { ...(await downloadWithYtDlp(source.url)), mediaType: 'video', title: null };
+        } catch {
+          throw fail(502, 'El enlace de este video de Instagram ha caducado. Abre la colección en instagram.com, pulsa otra vez el marcador «Diva Routine» y pega lo copiado en Importar: se bajará lo que falta.');
+        }
+      }
+    }
+  }
   if (source.platform === 'instagram' && ig.hasSession()) {
     try {
       return { ...(await ig.download(source, UPLOAD_DIR, newId())), title: null };
@@ -1420,8 +1471,8 @@ async function downloadSource(source) {
  * importaron antes no se repiten, aunque los hayas borrado). La biblioteca queda enlazada
  * a la colección para poder sincronizarla. Devuelve los videos nuevos, sin guardarlos aún.
  */
-async function importIgCollection(lib0, col) {
-  const entries = await ig.collectionEntries(col.id);
+async function importIgCollection(lib0, col, given = null, retry = []) {
+  const entries = given || (await ig.collectionEntries(col.id));
   // Mientras se leía Instagram pudieron llegar cambios de otro ordenador: la biblioteca al día.
   const lib = db.libraries.find((l) => l.id === lib0.id) || lib0;
   lib.igCollections ||= [];
@@ -1432,12 +1483,24 @@ async function importIgCollection(lib0, col) {
   const have = new Set(db.videos.filter((v) => v.libraryId === lib.id && v.source?.igPk).map((v) => `${v.source.igPk}:${v.source.igIndex ?? ''}`));
   const created = [];
   for (const e of entries) {
+    // Del marcador: los que se quedaron sin bajar (p. ej. caducó el enlace) se reintentan con el nuevo.
+    if (e.direct) {
+      for (const v of db.videos) {
+        if (v.libraryId !== lib.id || v.source?.file || v.source?.igPk !== e.igPk || (v.source.igIndex ?? null) !== (e.igIndex ?? null)) continue;
+        const before = structuredClone(v);
+        Object.assign(v.source, { direct: e.direct, directKind: e.directKind });
+        delete v.source.fetchError;
+        libraryHistory.acceptAutomatic('videos', before, v, ['source']);
+        retry.push(v);
+      }
+    }
     if (have.has(`${e.igPk}:${e.igIndex ?? ''}`)) seen.add(e.key);
     if (seen.has(e.key)) continue;
     seen.add(e.key);
     created.push(newVideo(lib.id, {
       title: e.title,
-      source: { kind: 'link', url: e.url, platform: 'instagram', file: null, mediaType: null, igPk: e.igPk, igIndex: e.igIndex, thumb: e.thumb },
+      source: { kind: 'link', url: e.url, platform: 'instagram', file: null, mediaType: null, igPk: e.igPk, igIndex: e.igIndex, thumb: e.thumb,
+        ...(e.direct ? { direct: e.direct, directKind: e.directKind } : {}) },
     }));
   }
   link.seen = [...seen];
@@ -1707,6 +1770,8 @@ async function fetchVideo(v0) {
   await removeUpload(v.poster, v); // la portada era del archivo anterior
   const before = structuredClone(v);
   delete v.source.fetchError;
+  delete v.source.direct;
+  delete v.source.directKind;
   delete v.poster;
   Object.assign(v.source, { file: got.file, mediaType: got.mediaType });
   if (got.title && !v.titleLocked) v.title = got.title.slice(0, 120);
@@ -2396,7 +2461,27 @@ async function handleApi(req, res, parts) {
       const { urls = [], libraryId } = await readJson(req);
       const created = [];
       const errors = [];
+      const retry = [];
       for (const raw of urls.map((u) => String(u || '').trim()).filter(Boolean)) {
+        if (raw.startsWith(IG_BUNDLE)) {
+          let bundle;
+          try {
+            bundle = readIgBundle(raw);
+          } catch (e) {
+            errors.push(`Colección de Instagram: ${e.message}`);
+            continue;
+          }
+          const col = { id: bundle.id, name: bundle.name };
+          let lib = db.libraries.find((l) => l.id === libraryId) || rootLibrary();
+          let isNew = false;
+          if (lib.root) {
+            lib = db.libraries.find((l) => l.igCollections?.some((c) => c.id === col.id))
+              || ((isNew = true), { id: newId(), name: col.name.slice(0, 60), createdAt: now() });
+          }
+          created.push(...(await importIgCollection(lib, col, bundle.entries, retry)));
+          if (isNew) db.libraries.push(lib);
+          continue;
+        }
         if (!/^https?:\/\//i.test(raw)) {
           errors.push(`${raw}: no es un link`);
           continue;
@@ -2408,7 +2493,7 @@ async function handleApi(req, res, parts) {
         }
         if (isIgCollection(raw)) {
           if (!ig.hasSession()) {
-            errors.push(`${raw}: es una colección privada; para importarla conecta tu cuenta de Instagram (botón «Conectar Instagram» a la izquierda)`);
+            errors.push(`${raw}: es una colección privada: solo la ves tú con tu sesión. Ábrela en instagram.com y pulsa el marcador «Diva Routine» (sin conectar tu cuenta), o conecta tu cuenta de Instagram (botón «Conectar Instagram» a la izquierda)`);
             continue;
           }
           // Pegada fuera de una carpeta, la colección va a su propia carpeta (la que ya tenga, o una nueva).
@@ -2423,7 +2508,7 @@ async function handleApi(req, res, parts) {
             created.push(...(await importIgCollection(lib, col)));
             if (isNew) db.libraries.push(lib);
           } catch (e) {
-            errors.push(`${raw}: ${e.message}`);
+            errors.push(`${raw}: ${e.message}${e.session ? ' También puedes importarla sin tu cuenta: ábrela en instagram.com y pulsa el marcador «Diva Routine» (en «Conectar Instagram»).' : ''}`);
           }
           continue;
         }
@@ -2448,7 +2533,8 @@ async function handleApi(req, res, parts) {
       }
       db.videos.push(...created);
       await saveDb();
-      return send(res, 201, { created, errors });
+      if (retry.length) bumpData();
+      return send(res, 201, { created, errors, retry: retry.map(forClient) });
     }
     if (id === 'upload' && method === 'POST') {
       const up = await receiveUpload(req);
