@@ -2271,6 +2271,7 @@ async function handleApi(req, res, parts) {
       const { cookies } = await readJson(req);
       return send(res, 200, await ig.connect(cookies));
     }
+    if (id === 'login' && method === 'POST') return send(res, 200, await ig.login());
     if (!id && method === 'DELETE') return send(res, 200, await ig.disconnect());
     if (id === 'collections' && !action && method === 'GET') {
       let list;
@@ -2493,7 +2494,9 @@ async function handleApi(req, res, parts) {
         }
         if (isIgCollection(raw)) {
           if (!ig.hasSession()) {
-            errors.push(`${raw}: es una colección privada: solo la ves tú con tu sesión. Ábrela en instagram.com y pulsa el marcador «Diva Routine» (sin conectar tu cuenta), o conecta tu cuenta de Instagram (botón «Conectar Instagram» a la izquierda)`);
+            errors.push(ig.status().canLogin
+              ? `${raw}: es una colección privada: inicia sesión en Instagram para importarla`
+              : `${raw}: es una colección privada: solo la ves tú con tu sesión. Ábrela en instagram.com y pulsa el marcador «Diva Routine» (sin conectar tu cuenta), o conecta tu cuenta de Instagram (botón «Conectar Instagram» a la izquierda)`);
             continue;
           }
           // Pegada fuera de una carpeta, la colección va a su propia carpeta (la que ya tenga, o una nueva).
@@ -2508,7 +2511,7 @@ async function handleApi(req, res, parts) {
             created.push(...(await importIgCollection(lib, col)));
             if (isNew) db.libraries.push(lib);
           } catch (e) {
-            errors.push(`${raw}: ${e.message}${e.session ? ' También puedes importarla sin tu cuenta: ábrela en instagram.com y pulsa el marcador «Diva Routine» (en «Conectar Instagram»).' : ''}`);
+            errors.push(`${raw}: ${e.message}${e.session && !ig.status().canLogin ? ' También puedes importarla sin tu cuenta: ábrela en instagram.com y pulsa el marcador «Diva Routine» (en «Conectar Instagram»).' : ''}`);
           }
           continue;
         }

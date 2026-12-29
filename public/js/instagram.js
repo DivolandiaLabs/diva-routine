@@ -88,7 +88,7 @@ const TUTORIAL = [
   },
 ];
 
-export function openInstagram({ view = state.instagram.connected ? 'collections' : 'connect', message = '' } = {}) {
+export function openInstagram({ view = state.instagram.connected ? 'collections' : 'connect', message = '', after = null } = {}) {
   document.getElementById('igDialog')?.remove();
   const dlg = document.createElement('dialog');
   dlg.id = 'igDialog';
@@ -104,7 +104,47 @@ export function openInstagram({ view = state.instagram.connected ? 'collections'
 
   // Tutorial paso a paso (con un dibujo de lo que se ve en cada paso); en el último se pega.
   let step = 0;
+  let pasting = false; // en escritorio, el tutorial de la cookie solo si se pide
+  // En la app de escritorio: iniciar sesión en una ventana de Instagram, como en la web.
+  function showLogin(msg = '') {
+    dlg.innerHTML = `
+      ${head('Conectar tu Instagram')}
+      ${msg ? `<p class="ig-msg ${/privada/.test(msg) ? '' : 'error'}">${esc(msg)}</p>` : ''}
+      <p>Inicia sesión en Instagram como en su web: se abre una ventana de instagram.com y escribes allí tu usuario y tu contraseña. Así Diva Routine puede leer tus colecciones de Guardados y descargar sus videos.</p>
+      <p class="hint">La contraseña la recibe solo Instagram. La sesión se guarda solo en este ordenador; puedes desconectarla cuando quieras.</p>
+      <p><button class="btn primary" data-ig="login">Iniciar sesión en Instagram</button> <span class="hint" id="igBusy"></span></p>
+      <details class="hint"><summary>Otras formas de conectar</summary>
+        <p><button class="btn small" data-ig="paste">Pegar la cookie de sesión</button> <button class="btn small" data-ig="marker">Importar con el marcador del navegador</button></p>
+      </details>`;
+    $('[data-ig="login"]').focus();
+  }
+
+  async function login() {
+    const btn = $('[data-ig="login"]');
+    btn.disabled = true;
+    $('#igBusy').textContent = 'Inicia sesión en la ventana de Instagram…';
+    try {
+      state.instagram = await api.igLogin();
+      connected();
+    } catch (e) {
+      if (!dlg.open) return;
+      btn.disabled = false;
+      $('#igBusy').textContent = '';
+      if (e.status === 409) return toast(e.message);
+      showLogin(e.message);
+    }
+  }
+
+  function connected() {
+    emit('data');
+    toast(`Instagram conectado${state.instagram.username ? ` como @${state.instagram.username}` : ''}`);
+    if (!after) return showCollections();
+    dlg.close();
+    after();
+  }
+
   function showConnect(msg = '') {
+    if (state.instagram.canLogin && !pasting) return showLogin(msg);
     if (msg) step = TUTORIAL.length - 1; // si falló, directo a pegarla otra vez
     const s = TUTORIAL[step];
     const last = step === TUTORIAL.length - 1;
@@ -153,9 +193,7 @@ export function openInstagram({ view = state.instagram.connected ? 'collections'
     $('#igBusy').textContent = 'Comprobando con Instagram…';
     try {
       state.instagram = await api.igConnect(raw);
-      emit('data');
-      toast(`Instagram conectado${state.instagram.username ? ` como @${state.instagram.username}` : ''}`);
-      showCollections();
+      connected();
     } catch (e) {
       showConnect(e.message);
     }
@@ -307,8 +345,10 @@ export function openInstagram({ view = state.instagram.connected ? 'collections'
       showConnect();
     }
     else if (act === 'connect') connect($('#igSession').value);
+    else if (act === 'login') login();
+    else if (act === 'paste') ((pasting = true), showConnect());
     else if (act === 'marker') showMarker();
-    else if (act === 'back') showConnect();
+    else if (act === 'back') ((pasting = false), showConnect());
     else if (act === 'marker-link') {
       e.preventDefault(); // aquí no hace nada: se usa desde la barra de marcadores, en instagram.com
       toast('Arrástralo a la barra de marcadores de tu navegador y púlsalo allí, con la colección abierta en instagram.com.');

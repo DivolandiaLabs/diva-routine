@@ -6,7 +6,7 @@ async function baseRequest(method, url, body, headers = {}) {
     body: body == null ? undefined : isFile ? body : JSON.stringify(body),
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `Error ${res.status}`);
+  if (!res.ok) throw Object.assign(new Error(data.error || `Error ${res.status}`), { status: res.status });
   return data;
 }
 
@@ -78,6 +78,7 @@ return {
 
   igStatus: () => request('GET', '/api/instagram'),
   igConnect: (cookies) => request('POST', '/api/instagram', { cookies }),
+  igLogin: () => request('POST', '/api/instagram/login'),
   igDisconnect: () => request('DELETE', '/api/instagram'),
   igCollections: () => request('GET', '/api/instagram/collections'),
   igImport: (collection, libraryId, parentId) => request('POST', '/api/instagram/collections/import', { ...collection, libraryId, parentId }),

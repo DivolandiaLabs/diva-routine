@@ -1206,7 +1206,11 @@ export function renderLibrary(root, libraryId) {
       queueDownload(created.filter(canDownload).map((v) => v.id));
       if (created.length) await refresh(); // puede haber una carpeta nueva (colección de Instagram)
       emit('data');
-      if (errors.some((e) => /marcador «Diva Routine»/.test(e))) openInstagram({ view: 'marker' });
+      // Colección privada sin sesión (o caducada): en escritorio, iniciar sesión en Instagram y seguir con la importación.
+      const igFailed = errors.filter((e) => /instagram\.com\/[^:]*\/saved\//i.test(e) && /colección privada|sesión/i.test(e)).map((e) => e.split(': ')[0]);
+      if (igFailed.length && state.instagram.canLogin) {
+        openInstagram({ view: 'connect', message: 'Esta colección de Instagram es privada: inicia sesión en Instagram para importarla.', after: () => importLinks(igFailed, target) });
+      } else if (errors.some((e) => /marcador «Diva Routine»/.test(e))) openInstagram({ view: 'marker' });
     } catch (e) {
       toast(e.message, 'error');
     }

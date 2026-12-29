@@ -153,6 +153,71 @@ function start() {
   // ---------- servidor y ventana ----------
   const serverReady = import('../server.js').then((m) => m.ready);
 
+  // Iniciar sesión en Instagram en una ventana suya, como en la web: la contraseña se escribe en
+  // instagram.com (la app no la ve); cuando la sesión está iniciada, sus cookies pasan al servidor
+  // (que las guarda solo en este ordenador) y la ventana se cierra. Cada vez empieza sin sesión.
+  const IG_WEB = (process.env.IG_BASE || 'https://www.instagram.com').replace(/\/$/, '');
+  let igLogin = null;
+  const openInstagramLogin = () => {
+    if (igLogin) {
+      igLogin.win.focus();
+      return igLogin.done;
+    }
+    const partition = 'instagram-login-' + Date.now();
+    const lw = new BrowserWindow({
+      width: 460,
+      height: 760,
+      parent: win || undefined,
+      title: 'Iniciar sesión en Instagram',
+      icon: ICON,
+      autoHideMenuBar: true,
+      webPreferences: { partition, spellcheck: true },
+    });
+    lw.removeMenu();
+    const ses = lw.webContents.session;
+    // Sin «Electron» en el agente de usuario: para Instagram es un Chrome normal.
+    const ua = lw.webContents.getUserAgent().replace(/\s(Electron|DivaRoutine|diva-routine)\/\S+/gi, '');
+    ses.setUserAgent(ua);
+    lw.webContents.setUserAgent(ua);
+    lw.webContents.setWindowOpenHandler(({ url }) => {
+      // Entrar con Facebook y similares: en esta misma ventana (misma sesión).
+      if (/^https:\/\/([a-z0-9-]+\.)*(instagram|facebook)\.com\//i.test(url)) lw.loadURL(url);
+      else if (/^https?:\/\//i.test(url)) shell.openExternal(url);
+      return { action: 'deny' };
+    });
+    let finish;
+    const done = new Promise((resolve) => (finish = resolve));
+    let over = false;
+    const end = (cookies) => {
+      if (over) return;
+      over = true;
+      clearInterval(timer);
+      clearTimeout(giveUp);
+      igLogin = null;
+      finish(cookies);
+      if (!lw.isDestroyed()) lw.close();
+      ses.clearStorageData().catch(() => {});
+      win?.focus();
+    };
+    const check = async () => {
+      try {
+        const list = await ses.cookies.get({ url: IG_WEB + '/' });
+        const jar = Object.fromEntries(list.map((c) => [c.name, c.value]));
+        if (!jar.sessionid || !jar.ds_user_id) return;
+        await new Promise((r) => setTimeout(r, 1200)); // deja que Instagram termine de poner el resto
+        const all = await ses.cookies.get({ url: IG_WEB + '/' });
+        end(all.map((c) => `${c.name}=${c.value}`).join('; '));
+      } catch { /* la ventana se está cerrando */ }
+    };
+    const timer = setInterval(check, 1000);
+    const giveUp = setTimeout(() => end(null), 20 * 60 * 1000);
+    lw.on('closed', () => end(null));
+    lw.loadURL(IG_WEB + '/accounts/login/');
+    igLogin = { win: lw, done };
+    return done;
+  };
+  import('../instagram.js').then((m) => m.setLoginWindow(openInstagramLogin)).catch(() => {});
+
   app.whenReady().then(async () => {
     let port;
     try {

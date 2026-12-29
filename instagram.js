@@ -42,8 +42,20 @@ const save = () =>
 
 export const hasSession = () => Boolean(session);
 
+// En la app de escritorio, iniciar sesión en una ventana de Instagram (desktop/main.js la pone):
+// devuelve las cookies de instagram.com cuando la sesión está iniciada, o null si se cierra antes.
+let openLogin = null;
+export const setLoginWindow = (fn) => (openLogin = fn);
+
+export async function login() {
+  if (!openLogin) throw Object.assign(new Error('Iniciar sesión en una ventana solo se puede en la app de escritorio.'), { status: 404 });
+  const cookies = await openLogin();
+  if (!cookies) throw Object.assign(new Error('Has cerrado la ventana de Instagram sin iniciar sesión.'), { status: 409, cancelled: true });
+  return connect(cookies);
+}
+
 export function status() {
-  return { connected: Boolean(session) && !session.expired, expired: Boolean(session?.expired), username: session?.username || null };
+  return { connected: Boolean(session) && !session.expired, expired: Boolean(session?.expired), username: session?.username || null, canLogin: Boolean(openLogin) };
 }
 
 // ---------- cookies ----------
