@@ -1440,12 +1440,13 @@ dialog.cls-dlg h3 { padding-right: 36px; }
 .aud-play svg { width: 46%; height: 46%; display: block; }
 
 /* reproductor de clase: velocidad y pantalla completa */
+.cls-overlay .cls-seek, .cls-controls { min-width: 0; }
 .cls-controls .cls-label { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cls-speed { padding: 8px 10px; border-radius: 10px; background: var(--surface); color: var(--text); border: 1px solid var(--line); }
 /* controles encima del video: aparecen al mover el ratón */
 .cls-screen { position: relative; border-radius: 16px; overflow: hidden; background: #000; }
 .cls-screen .cls-stage { border-radius: 0; }
-.cls-overlay { position: absolute; left: 0; right: 0; bottom: 0; display: grid; gap: 10px; padding: 40px 16px 14px; background: linear-gradient(transparent, #000c); opacity: 0; transition: opacity 0.25s; pointer-events: none; }
+.cls-overlay { position: absolute; left: 0; right: 0; bottom: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 40px 16px 14px; background: linear-gradient(transparent, #000c); opacity: 0; transition: opacity 0.25s; pointer-events: none; }
 .cls-screen.awake .cls-overlay, .cls-overlay:hover, .cls-overlay:focus-within { opacity: 1; pointer-events: auto; }
 .cls-screen:not(.awake) { cursor: none; }
 .cls-overlay .cls-label { color: #fff; }
